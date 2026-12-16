@@ -7,7 +7,7 @@ import re
 import subprocess
 from PIL import Image,ImageDraw,ImageFont,ImageOps
 from .contracts import ContractError,fields,number,local_path
-from .render import digest,run,write_json
+from .render import digest,read_json,run,write_json
 from .preview import source_frames
 
 
@@ -179,7 +179,7 @@ def validate_plan(plan):
 
 
 def audit_plan(root,timeline):
-    record=json.loads((root/'reference-plan.json').read_text(encoding='utf-8'));plan=validate_plan(record['plan']);issues=[]
+    record=read_json(root/'reference-plan.json');plan=validate_plan(record['plan']);issues=[]
     source=Path(plan['source'])
     if not source.is_file() or digest(source)!=record['source_sha256']:issues.append('Reference source changed or is missing')
     def equal(label,expected,actual):

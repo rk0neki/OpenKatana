@@ -17,7 +17,8 @@ function readStore(key,fallback=''){try{return localStorage.getItem(key)??fallba
 function showView(name){if(!['start','studio','tools','review'].includes(name))name='start';activeView=name;document.querySelectorAll('.view').forEach(el=>el.hidden=el.id!=='view-'+name);document.querySelectorAll('.main-nav [data-view]').forEach(b=>{b.classList.toggle('active',b.dataset.view===name);if(b.dataset.view===name)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});if(location.hash!=='#'+name)history.replaceState(null,'','#'+name);window.scrollTo({top:0,behavior:'instant'});}
 function revealStudioPanel(id){const panel=$(id);panel.scrollIntoView({behavior:'smooth',block:'start'});panel.focus({preventScroll:true});}
 function showInspector(name){if(name==='direction'){revealStudioPanel('preparePanel');return;}for(const id of ['shot','audio','comfy'])$('inspector-'+id).hidden=id!==name;$('refinePanel').open=true;document.querySelectorAll('.inspector-tabs button').forEach(b=>{const on=b.dataset.inspector===name;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));});}
-function setDraftState(){if($('saveState'))$('saveState').textContent=dirty?'Unsaved changes':'Saved locally';}
+function draftPending(){return dirty||(typeof jsonPending==='function'&&jsonPending());}
+function setDraftState(){if($('saveState'))$('saveState').textContent=draftPending()?'Unsaved changes':'Saved locally';}
 async function copyText(value,field){try{await navigator.clipboard.writeText(value);return true;}catch{if(field){field.focus();field.select();}status('Clipboard unavailable. Select the text and copy it manually.',true);return false;}}
 function setupText(){return `Set up OpenKatana so we can create and edit videos together using the local CLI.
 
@@ -57,7 +58,7 @@ function setupLibrary(){for(const f of families){const card=document.createEleme
 function saveBrief(){if(project)safeStore('openkatana-brief-'+project.created_at,$('creativeBrief').value);}
 function updateProjectShell(){if(!project)return;$('assetCount').textContent=project.assets.length+' file'+(project.assets.length===1?'':'s');setDraftState();if(!$('creativeBrief').dataset.loaded){$('creativeBrief').value=readStore('openkatana-brief-'+project.created_at);$('creativeBrief').dataset.loaded='true';}}
 function markExternal(next){externalVersion=next;if(next.revision!==dismissedRevision)$('syncNotice').hidden=false;}
-async function syncProject(){if(syncBusy||!project||document.hidden)return;syncBusy=true;try{const next=await api('state');const changed=next.revision!==project.revision||JSON.stringify(next.assets)!==JSON.stringify(project.assets);if(changed){if(dirty)markExternal(next);else if(!drawing&&!playing){await refresh(next);status('Project updated from disk. Your agent’s saved work is ready to review.');}}}catch(e){status('Project refresh paused: '+e.message,true);}finally{syncBusy=false;}}
+async function syncProject(){if(syncBusy||!project||document.hidden)return;syncBusy=true;try{const next=await api('state');const changed=next.revision!==project.revision||JSON.stringify(next.assets)!==JSON.stringify(project.assets);if(changed){if(draftPending())markExternal(next);else if(!drawing&&!playing){await refresh(next);status('Project updated from disk. Your agent’s saved work is ready to review.');}}}catch(e){status('Project refresh paused: '+e.message,true);}finally{syncBusy=false;}}
 document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>showView(b.dataset.view)));
 document.querySelectorAll('[data-inspector]').forEach(b=>b.addEventListener('click',()=>showInspector(b.dataset.inspector)));
 document.querySelectorAll('[data-studio-target]').forEach(b=>b.addEventListener('click',()=>revealStudioPanel(b.dataset.studioTarget)));
@@ -73,12 +74,12 @@ action('downloadGuide',async()=>{if(!guideTopic)throw Error('Wait for the guide 
 action('downloadBrief',async()=>{downloadText('openkatana-brief.md',briefText());status('Brief downloaded. Share it with your local agent.');});
 $('dismissStatus').onclick=()=>{$('notification').hidden=true;};
 $('creativeBrief').addEventListener('input',saveBrief);$('toolSearch').oninput=renderCatalog;
-action('reloadProject',async()=>{if(dirty&&!confirm('Load the saved project and discard your unsaved timeline edits? Your written brief will be kept.'))return;dirty=false;await refresh();externalVersion=null;$('syncNotice').hidden=true;status('Loaded the saved project.');});
+action('reloadProject',async()=>{if(draftPending()&&!confirm('Load the saved project and discard your unsaved timeline edits? Your written brief will be kept.'))return;dirty=false;jsonDraft=false;await refresh();externalVersion=null;$('syncNotice').hidden=true;status('Loaded the saved project.');});
 $('keepDraft').onclick=()=>{dismissedRevision=externalVersion?.revision;$('syncNotice').hidden=true;status('Draft kept. The saved project differs; reconcile before saving. A stale save will be rejected.');};
 document.addEventListener('project-loaded',updateProjectShell);
 document.addEventListener('click',()=>setTimeout(setDraftState,0));
 window.addEventListener('hashchange',()=>{const route=location.hash.slice(1);if(['start','studio','tools','review'].includes(route))showView(route);});
-window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if(draftPending()){e.preventDefault();e.returnValue='';}});
 setupLibrary();showView(location.hash.slice(1)||'start');updateProjectShell();
 Promise.all([api('studio-info'),api('tools')]).then(([info,tools])=>{studioInfo=info;toolCatalog=tools;document.querySelectorAll('.tool-count').forEach(el=>el.textContent=tools.length);renderCatalog();updateSetup();}).catch(e=>status('Agent setup unavailable: '+e.message,true));
-setInterval(syncProject,4000);
+setInterval(()=>{if(!window.OPENKATANA_LIVE)syncProject();},4000);

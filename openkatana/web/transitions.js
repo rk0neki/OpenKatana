@@ -21,7 +21,8 @@ window.OpenKatanaTransitions = (() => {
     "whip": {"d": 0.3, "params": {"dir": "right", "split": 0.5, "travel": 1.2, "shutter": 0.7, "blur_max": 0.4}},
     "wipe": {"d": 0.5, "params": {"shape": "linear", "dir": "rtl", "feather": 0.02, "ease": "inOutCubic", "mode": "open", "center": [0.5, 0.5], "count": 7, "stagger": 0.5}},
     "zoom": {"d": 0.4, "params": {"mode": "through", "out_scale": 3.0, "in_scale": 0.55, "center": [0.5, 0.5], "split": 0.55, "shutter": 0.5}},
-    "datamosh": {"d": 0.5, "params": {"block": 16, "drift": 0.08, "split": 0.0, "seed": 0}}
+    "datamosh": {"d": 0.5, "params": {"block": 16, "drift": 0.08, "split": 0.0, "seed": 0}},
+    "shader": {"d": 0.5, "params": {}}
   };
   // DEFAULTS-END
   const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));

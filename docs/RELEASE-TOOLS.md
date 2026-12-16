@@ -60,8 +60,9 @@ RFC 6902 operations to a copy of the timeline. The entire result must pass the
 timeline validator. The default returns a proposal; `save=true` takes an exclusive
 writer lock, checks the revision again, saves history and atomically replaces the
 timeline. A stale revision, bad operation, missing target or invalid timeline
-leaves the saved timeline unchanged. A crashed process may leave
-`timeline.json.lock`; inspect it before removing it. Locks are never stolen.
+leaves the saved timeline unchanged. The writer lock is an operating-system lock, so a
+process that crashes releases it; a `timeline.json.lock` marker left by OpenKatana 0.1.3
+after a crash is removed once it is a minute old.
 
 Supported operations: `add`, `replace`, `remove`, `copy`, `move`, `test`. JSON
 Pointer escapes are `~0` for `~` and `~1` for `/`; `-` appends to an array. Root

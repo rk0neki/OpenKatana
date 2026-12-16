@@ -63,7 +63,7 @@ macOS and Linux, but only completed CI runs establish results for a release comm
 
 Technical passes do not establish human approval, legal clearance, general
 model fidelity or quality on arbitrary creative briefs.
-# ComfyUI Apps integration â€” 2026-10-21
+# ComfyUI Apps integration — 2026-10-21
 
 All 72 AgentAPI operations of that build were exposed by the local Comfy adapter, plus
 four convenience nodes and the three existing tensor nodes (79 total). See

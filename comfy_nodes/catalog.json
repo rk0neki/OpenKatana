@@ -225,8 +225,8 @@
   },
   {
     "name": "start_render",
-    "description": "Render a saved timeline asynchronously. Reuse request_id after uncertain results to avoid duplicate jobs.",
-    "signature": "(project_id: str, request_id: str) -> dict",
+    "description": "Render a saved timeline asynchronously. Reuse request_id (with the same options) after uncertain results to avoid duplicate jobs.\nSpeed options (omitted: the OPENKATANA_RENDER_* / OPENKATANA_ENCODER environment, else 1 worker, PNG frames, CPU, libx264):\nworkers renders frames in parallel browsers (1..32 or 'auto'; identical frames for any count; each worker is\none more browser's memory); stream pipes frames into FFmpeg instead of writing PNG files (no frames/ folder); gpu lets the browser\nuse the graphics card (frames may differ slightly between machines); encoder picks libx264, a hardware encoder\n(NVENC, Quick Sync, AMF, VideoToolbox), SVT-AV1 or 'auto' (the first H.264 hardware encoder that works), falling back to libx264 when unavailable. The receipt's render_settings records what was used.\nDelivery: master also writes master.mov beside video.mp4 from the same frames: ProRes 422 HQ or 422, or DNxHR HQ\n(8-bit) or HQX (10-bit), BT.709 with 24-bit PCM sound; refused if this FFmpeg lacks the encoder. Browsers cannot\nplay it, so video.mp4 stays the review copy.\nQueue (omitted: OPENKATANA_MAX_RENDERS, else none): max_parallel (1..32) makes the job wait until fewer than that\nmany queued renders run, state 'queued' with queue_position meanwhile; priority (-100..100, default 0) goes first.\nmax_memory_gb (omitted: OPENKATANA_RENDER_MEMORY_GB, else none) also holds the job while the queued renders'\nmemory estimates plus its own would exceed it (queue_reason 'memory'); a job alone always starts.",
+    "signature": "(project_id: str, request_id: str, workers: Union[int, Literal['auto'], NoneType] = None, stream: bool | None = None, gpu: bool | None = None, encoder: Optional[Literal['libx264', 'auto', 'h264_nvenc', 'hevc_nvenc', 'av1_nvenc', 'h264_qsv', 'hevc_qsv', 'av1_qsv', 'h264_amf', 'hevc_amf', 'h264_videotoolbox', 'hevc_videotoolbox', 'libsvtav1']] = None, priority: int | None = None, max_parallel: int | None = None, master: Optional[Literal['prores_hq', 'prores_422', 'dnxhr_hq', 'dnxhr_hqx']] = None, max_memory_gb: float | None = None) -> dict",
     "parameters": {
       "project_id": {
         "type": "<class 'str'>",
@@ -235,6 +235,46 @@
       "request_id": {
         "type": "<class 'str'>",
         "required": true
+      },
+      "workers": {
+        "type": "typing.Union[int, typing.Literal['auto'], NoneType]",
+        "required": false,
+        "default": null
+      },
+      "stream": {
+        "type": "bool | None",
+        "required": false,
+        "default": null
+      },
+      "gpu": {
+        "type": "bool | None",
+        "required": false,
+        "default": null
+      },
+      "encoder": {
+        "type": "typing.Optional[typing.Literal['libx264', 'auto', 'h264_nvenc', 'hevc_nvenc', 'av1_nvenc', 'h264_qsv', 'hevc_qsv', 'av1_qsv', 'h264_amf', 'hevc_amf', 'h264_videotoolbox', 'hevc_videotoolbox', 'libsvtav1']]",
+        "required": false,
+        "default": null
+      },
+      "priority": {
+        "type": "int | None",
+        "required": false,
+        "default": null
+      },
+      "max_parallel": {
+        "type": "int | None",
+        "required": false,
+        "default": null
+      },
+      "master": {
+        "type": "typing.Optional[typing.Literal['prores_hq', 'prores_422', 'dnxhr_hq', 'dnxhr_hqx']]",
+        "required": false,
+        "default": null
+      },
+      "max_memory_gb": {
+        "type": "float | None",
+        "required": false,
+        "default": null
       }
     }
   },
@@ -874,8 +914,8 @@
   },
   {
     "name": "make_captions",
-    "description": "Turn supplied word timings (words JSON or SRT/VTT; no transcription) into caption text events for the timeline,\ngrouped for reading (max_chars/max_words/max_gap/max_duration, sentence ends), in a style (clean, bold_pop,\nkaraoke with per-word highlight, lower_third, title_card), plus SRT and WebVTT files. `offset` subtracts seconds\n(e.g. the audio start used in the timeline). Insert the events into the timeline's `text` yourself.",
-    "signature": "(project_id: str, words: str, family: str, fps: float = 30, style: str = 'clean', size: int | None = None, height: int = 1080, offset: float = 0, highlight: str = '#ffd200', karaoke_mode: str = 'word', max_chars: int = 32, max_words: int = 7, max_gap: float = 0.6, max_duration: float = 3) -> dict",
+    "description": "Turn supplied word timings (words JSON or SRT/VTT; no transcription) into caption text events for the timeline,\ngrouped for reading (max_chars/max_words/max_gap/max_duration, sentence ends), in a style (clean, bold_pop,\nkaraoke with per-word highlight, lower_third, title_card), plus SRT and WebVTT files. `offset` subtracts seconds\n(e.g. the audio start used in the timeline). Insert the events into the timeline's `text` yourself.\nlyrics: the song's lyric text (one caption per line; bracketed lines such as [Chorus] are skipped). The lyrics\nare aligned to the words file's timings, so misheard words are shown as written; the result reports each\nline's matched share and writes the aligned words (lyrics-words.json, usable as a words file again).",
+    "signature": "(project_id: str, words: str, family: str, fps: float = 30, style: str = 'clean', size: int | None = None, height: int = 1080, offset: float = 0, highlight: str = '#ffd200', karaoke_mode: str = 'word', max_chars: int = 32, max_words: int = 7, max_gap: float = 0.6, max_duration: float = 3, lyrics: str | None = None) -> dict",
     "parameters": {
       "project_id": {
         "type": "<class 'str'>",
@@ -943,6 +983,11 @@
         "type": "<class 'float'>",
         "required": false,
         "default": 3
+      },
+      "lyrics": {
+        "type": "str | None",
+        "required": false,
+        "default": null
       }
     }
   },
@@ -980,8 +1025,8 @@
   },
   {
     "name": "render_page",
-    "description": "Render a project HTML/CSS/SVG/Canvas page that defines window.openkatanaPage = {width, height, fps, frames, render(t, f)}\ninto PNG frames (render(f/fps, f) per frame) after a forward/reverse determinism check; returns a clip to add to\nthe timeline. Same-origin only: requests outside the project server are blocked and listed.",
-    "signature": "(project_id: str, page: str, frames: int | None = None, fps: float | None = None) -> dict",
+    "description": "Render a project HTML/CSS/SVG/Canvas page that defines window.openkatanaPage = {width, height, fps, frames, render(t, f)}\ninto PNG frames (render(f/fps, f) per frame) after a forward/reverse determinism check; returns a clip to add to\nthe timeline. Same-origin only: requests outside the project server are blocked and listed. workers (1..16)\nbrowsers share the frames; each extra one must match a sample frame first.",
+    "signature": "(project_id: str, page: str, frames: int | None = None, fps: float | None = None, workers: int = 1) -> dict",
     "parameters": {
       "project_id": {
         "type": "<class 'str'>",
@@ -1000,6 +1045,11 @@
         "type": "float | None",
         "required": false,
         "default": null
+      },
+      "workers": {
+        "type": "<class 'int'>",
+        "required": false,
+        "default": 1
       }
     }
   },
@@ -1064,7 +1114,7 @@
   },
   {
     "name": "revise_motion",
-    "description": "Bounded motion revision loop: render the saved timeline, measure per-second cuts, flashes, shake frames,\njitter, camera movement and motion energy against a reference video (analyze_energy measures), then up to\nmax_revisions (0-4) times propose camera-only edits on unlocked shots (shake bursts, pans, punch hits at the\nreference's event times; amplitude scaling bounded 0.5-2x per step), re-render and re-measure; the best attempt\nis kept. Clips, shot spans, sources, transitions, flashes, text, looks, post and audio never change; cut/flash\nshortfalls are listed for the editor. ceiling (e.g. 2) also fails camera movement / motion energy above\nceiling x the reference and scales camera moves down (0.5x minimum per step). apply=true saves the best\nattempt only if it scores better. Records the\nassessment for the strict review gate. Slow: one full render per attempt.",
+    "description": "Bounded motion revision loop: render the saved timeline, measure per-second cuts, flashes, shake frames,\njitter, camera movement and motion energy against a reference video (analyze_energy measures), then up to\nmax_revisions (0-4) times propose camera-only edits on unlocked shots (shake bursts, pans, punch hits at the\nreference's event times; amplitude scaling bounded 0.5-2x per step), re-render and re-measure; the best attempt\nis kept. Clips, shot spans, sources, transitions, flashes, text, looks, post and audio never change; cut/flash\nshortfalls are listed for the editor. ceiling (e.g. 2) also fails camera movement / motion energy above\nceiling x the reference and scales camera moves down (0.5x minimum per step). apply=true saves the best\nattempt only if it scores better. Render QA is a critic: an attempt that adds a flash warning attempt 0 did not\nhave is never kept, and flash or text warnings are listed for the editor. Records the\nassessment for the strict review gate. Slow: one full render per attempt.",
     "signature": "(project_id: str, reference: str, max_revisions: int = 2, locked_shots: list[int] | None = None, floor: float = 0.6, reference_start: float = 0, reference_duration: float | None = None, apply: bool = False, ceiling: float | None = None) -> dict",
     "parameters": {
       "project_id": {
@@ -1782,8 +1832,8 @@
   },
   {
     "name": "render_composition",
-    "description": "Render a responsive composition offline with deterministic seeking checks. Returns a normal timeline clip.",
-    "signature": "(project_id: str, path: str, width: int | None = None, height: int | None = None, video: bool = True) -> dict",
+    "description": "Render a responsive composition offline with deterministic seeking checks. Returns a normal timeline clip.\nworkers (1..16) browsers share the frames; each extra one must expand identically and match a sample frame.",
+    "signature": "(project_id: str, path: str, width: int | None = None, height: int | None = None, video: bool = True, workers: int = 1) -> dict",
     "parameters": {
       "project_id": {
         "type": "<class 'str'>",
@@ -1807,6 +1857,11 @@
         "type": "<class 'bool'>",
         "required": false,
         "default": true
+      },
+      "workers": {
+        "type": "<class 'int'>",
+        "required": false,
+        "default": 1
       }
     }
   },
@@ -2184,6 +2239,341 @@
         "type": "<class 'int'>",
         "required": false,
         "default": 960
+      }
+    }
+  },
+  {
+    "name": "frame_comments",
+    "description": "Review comments pinned to a frame of the saved edit, optionally at a point (x, y in 0..1): the person adds\nthem in Studio's preview, the agent reads and answers them here. list: open comments in frame order (all with\ninclude_resolved; one frame's with frame). add: frame and text, marked as the agent's. resolve: comment_id and an\noptional note on what changed. Comments are never deleted.",
+    "signature": "(project_id: str, action: Literal['list', 'add', 'resolve'], frame: int | None = None, text: str | None = None, x: float | None = None, y: float | None = None, comment_id: str | None = None, note: str | None = None, include_resolved: bool = False) -> dict",
+    "parameters": {
+      "project_id": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "action": {
+        "type": "typing.Literal['list', 'add', 'resolve']",
+        "required": true
+      },
+      "frame": {
+        "type": "int | None",
+        "required": false,
+        "default": null
+      },
+      "text": {
+        "type": "str | None",
+        "required": false,
+        "default": null
+      },
+      "x": {
+        "type": "float | None",
+        "required": false,
+        "default": null
+      },
+      "y": {
+        "type": "float | None",
+        "required": false,
+        "default": null
+      },
+      "comment_id": {
+        "type": "str | None",
+        "required": false,
+        "default": null
+      },
+      "note": {
+        "type": "str | None",
+        "required": false,
+        "default": null
+      },
+      "include_resolved": {
+        "type": "<class 'bool'>",
+        "required": false,
+        "default": false
+      }
+    }
+  },
+  {
+    "name": "video_scopes",
+    "description": "Read a still or video frames (1..6 times, default [0]) on scopes: luma waveform, RGB parade, vectorscope with\n75% bar targets and the skin-tone line, and histogram, as one picture per time, plus the numbers: luma levels,\ncrushed and clipped percentages, per-channel clipping, the share outside broadcast 16..235, saturation and the\ncolour cast. Use it to match shots and check a grade, LUT or render; it measures, it does not judge the look.",
+    "signature": "(project_id: str, source: str, times: list[float] | None = None, scopes: list[typing.Literal['waveform', 'parade', 'vectorscope', 'histogram']] | None = None) -> dict",
+    "parameters": {
+      "project_id": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "source": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "times": {
+        "type": "list[float] | None",
+        "required": false,
+        "default": null
+      },
+      "scopes": {
+        "type": "list[typing.Literal['waveform', 'parade', 'vectorscope', 'histogram']] | None",
+        "required": false,
+        "default": null
+      }
+    }
+  },
+  {
+    "name": "check_template",
+    "description": "Check a template (a folder with template.json and files/, or a .oktemplate file): its params, slots and files,\nand with rows (or a .csv/.json rows_file) each row's values and media. pack_to writes the folder as a\n.oktemplate file. Templates are described in docs/TEMPLATES.md.",
+    "signature": "(template: str, rows: list[dict] | None = None, rows_file: str | None = None, pack_to: str | None = None) -> dict",
+    "parameters": {
+      "template": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "rows": {
+        "type": "list[dict] | None",
+        "required": false,
+        "default": null
+      },
+      "rows_file": {
+        "type": "str | None",
+        "required": false,
+        "default": null
+      },
+      "pack_to": {
+        "type": "str | None",
+        "required": false,
+        "default": null
+      }
+    }
+  },
+  {
+    "name": "render_batch",
+    "description": "Make one project per row from a template (project_prefix-<row id or number>), fill and save its timeline, and\nqueue its render: max_parallel renders of the batch run at once (one shared queue), by priority. Rerunning with\nthe same request_id and rows returns the same projects and jobs; a project made from other values is refused.\nEach result names its project and job for get_render. Media is imported as review_pending.",
+    "signature": "(template: str, project_prefix: str, request_id: str, rows: list[dict] | None = None, rows_file: str | None = None, max_parallel: int = 1, priority: int = 0, workers: Union[int, Literal['auto'], NoneType] = None, encoder: Optional[Literal['libx264', 'auto', 'h264_nvenc', 'hevc_nvenc', 'av1_nvenc', 'h264_qsv', 'hevc_qsv', 'av1_qsv', 'h264_amf', 'hevc_amf', 'h264_videotoolbox', 'hevc_videotoolbox', 'libsvtav1']] = None, master: Optional[Literal['prores_hq', 'prores_422', 'dnxhr_hq', 'dnxhr_hqx']] = None, max_memory_gb: float | None = None) -> dict",
+    "parameters": {
+      "template": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "project_prefix": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "request_id": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "rows": {
+        "type": "list[dict] | None",
+        "required": false,
+        "default": null
+      },
+      "rows_file": {
+        "type": "str | None",
+        "required": false,
+        "default": null
+      },
+      "max_parallel": {
+        "type": "<class 'int'>",
+        "required": false,
+        "default": 1
+      },
+      "priority": {
+        "type": "<class 'int'>",
+        "required": false,
+        "default": 0
+      },
+      "workers": {
+        "type": "typing.Union[int, typing.Literal['auto'], NoneType]",
+        "required": false,
+        "default": null
+      },
+      "encoder": {
+        "type": "typing.Optional[typing.Literal['libx264', 'auto', 'h264_nvenc', 'hevc_nvenc', 'av1_nvenc', 'h264_qsv', 'hevc_qsv', 'av1_qsv', 'h264_amf', 'hevc_amf', 'h264_videotoolbox', 'hevc_videotoolbox', 'libsvtav1']]",
+        "required": false,
+        "default": null
+      },
+      "master": {
+        "type": "typing.Optional[typing.Literal['prores_hq', 'prores_422', 'dnxhr_hq', 'dnxhr_hqx']]",
+        "required": false,
+        "default": null
+      },
+      "max_memory_gb": {
+        "type": "float | None",
+        "required": false,
+        "default": null
+      }
+    }
+  },
+  {
+    "name": "track_object",
+    "description": "Track a box ([x, y, w, h] in source pixels, drawn on source frame `start`) through a clip of the saved timeline\n(or an imported image/video asset id) and write tracks/<name>.json in the face-track format. List it in the clip's\n`tracks` ({name: path}) to pin text (anchor \"track\") and stickers to the object, or set it as the clip's `faces`\nfor face-anchored decor and the `follow` camera. Template matching, no\nlearned model: lost frames are left empty (short gaps up to fill_gap frames interpolated) and listed in lost_spans.",
+    "signature": "(project_id: str, clip: str, start: int, box: list[float], name: str = 'object', min_score: float = 0.5, fill_gap: int = 6) -> dict",
+    "parameters": {
+      "project_id": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "clip": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "start": {
+        "type": "<class 'int'>",
+        "required": true
+      },
+      "box": {
+        "type": "list[float]",
+        "required": true
+      },
+      "name": {
+        "type": "<class 'str'>",
+        "required": false,
+        "default": "object"
+      },
+      "min_score": {
+        "type": "<class 'float'>",
+        "required": false,
+        "default": 0.5
+      },
+      "fill_gap": {
+        "type": "<class 'int'>",
+        "required": false,
+        "default": 6
+      }
+    }
+  },
+  {
+    "name": "auto_reframe",
+    "description": "Propose the saved timeline at another size (e.g. 1080x1920 from 16:9): shots whose clip has a track (clip\n`faces`, from track_object or a face track) get a `follow` camera that pans to keep the subject in the picture,\nsmoothed over `smooth` seconds and still within `deadband`; face-locked shots keep their lock; others are centred.\nReports how much of the subject box stays inside per shot. Returned validated, not saved.",
+    "signature": "(project_id: str, width: int, height: int, smooth: float = 0.5, deadband: float = 0.02, ly: float = 0.45) -> dict",
+    "parameters": {
+      "project_id": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "width": {
+        "type": "<class 'int'>",
+        "required": true
+      },
+      "height": {
+        "type": "<class 'int'>",
+        "required": true
+      },
+      "smooth": {
+        "type": "<class 'float'>",
+        "required": false,
+        "default": 0.5
+      },
+      "deadband": {
+        "type": "<class 'float'>",
+        "required": false,
+        "default": 0.02
+      },
+      "ly": {
+        "type": "<class 'float'>",
+        "required": false,
+        "default": 0.45
+      }
+    }
+  },
+  {
+    "name": "transcript_edit",
+    "description": "Cut a talking-head recording (an imported video asset) by editing its transcript (a words file from\ntranscribe_audio, project path or absolute). Without text or ranges, lists the transcript in numbered lines.\nWith `text` (the transcript as it should be heard: words deleted, passages moved) or `ranges` ([[first, last]]\nword numbers in play order), returns a timeline proposal: one shot per piece with the matching audio, cut on\nframe boundaries. remove_fillers drops um/uh/... (or your `fillers`), max_gap shortens longer pauses, pad keeps\nthat much of the silence round each piece. `offset` subtracts seconds from the word times (an excerpt imported\nfrom `start`); `audio` takes the sound from another asset with the same time 0 (an excerpt import keeps only\nthe picture, so import its audio_only too). Words not in the recording are refused. Also writes the edit's words, re-timed, for make_captions.\nNot saved: review it, then save_timeline.",
+    "signature": "(project_id: str, words: str, asset: str, text: str | None = None, ranges: list[list[int]] | None = None, remove_fillers: bool = False, fillers: list[str] | None = None, max_gap: float | None = None, pad: float = 0.08, offset: float = 0, fps: float | None = None, width: int | None = None, height: int | None = None, audio: str | None = None) -> dict",
+    "parameters": {
+      "project_id": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "words": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "asset": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "text": {
+        "type": "str | None",
+        "required": false,
+        "default": null
+      },
+      "ranges": {
+        "type": "list[list[int]] | None",
+        "required": false,
+        "default": null
+      },
+      "remove_fillers": {
+        "type": "<class 'bool'>",
+        "required": false,
+        "default": false
+      },
+      "fillers": {
+        "type": "list[str] | None",
+        "required": false,
+        "default": null
+      },
+      "max_gap": {
+        "type": "float | None",
+        "required": false,
+        "default": null
+      },
+      "pad": {
+        "type": "<class 'float'>",
+        "required": false,
+        "default": 0.08
+      },
+      "offset": {
+        "type": "<class 'float'>",
+        "required": false,
+        "default": 0
+      },
+      "fps": {
+        "type": "float | None",
+        "required": false,
+        "default": null
+      },
+      "width": {
+        "type": "int | None",
+        "required": false,
+        "default": null
+      },
+      "height": {
+        "type": "int | None",
+        "required": false,
+        "default": null
+      },
+      "audio": {
+        "type": "str | None",
+        "required": false,
+        "default": null
+      }
+    }
+  },
+  {
+    "name": "match_color",
+    "description": "Propose a grade that brings one shot (source: a video or still) to another's levels and colour balance\n(reference), read from frames at the given times (1..6 each, default [0]). Returns local_lift_gamma_gain and\nlocal_curves parameters to put in the source shot's fx as they are, fit (mean difference of matched\npercentiles per channel in 8-bit levels, before and with each grade, and mean chroma), and a side-by-side\npreview_image computed with the engine's own formulas. Whole-frame statistics, not objects: check with\nvideo_scopes and by eye.",
+    "signature": "(project_id: str, source: str, reference: str, source_times: list[float] | None = None, reference_times: list[float] | None = None) -> dict",
+    "parameters": {
+      "project_id": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "source": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "reference": {
+        "type": "<class 'str'>",
+        "required": true
+      },
+      "source_times": {
+        "type": "list[float] | None",
+        "required": false,
+        "default": null
+      },
+      "reference_times": {
+        "type": "list[float] | None",
+        "required": false,
+        "default": null
       }
     }
   }

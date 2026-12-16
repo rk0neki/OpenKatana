@@ -142,7 +142,9 @@ class EveryLocalEffectPreviewsTests(unittest.TestCase):
     """Every registered local effect (the packs included, as they are added) must be previewable with its defaults:
     preview_effect builds a valid one-shot timeline from the effect name alone. Validation only, no render."""
     # Effects whose defaults cannot stand alone need these fields; anything else must preview with {}.
-    MINIMAL = {'local_scramble_text': {'text': 'OK'}, 'local_displacement_map': {'clip': 'source'}}
+    MINIMAL = {'local_scramble_text': {'text': 'OK'}, 'local_displacement_map': {'clip': 'source'},
+               'local_curves': {'master': [[0, 0], [.5, .6], [1, 1]]}, 'local_lut': {'lut': 'luts/warm.cube'},
+               'local_shader': {'src': 'shaders/invert.shader.json'}}
 
     def test_every_local_effect_name_has_a_valid_preview_timeline(self):
         from openkatana import local_fx
@@ -151,8 +153,14 @@ class EveryLocalEffectPreviewsTests(unittest.TestCase):
         self.assertGreaterEqual(len(local_fx.NAMES), 28)
         self.assertEqual([n for n in local_fx.NAMES if n not in effect_names()], [])
         clip = {'frames_dir': 'source', 'n': 6, 'fps': 30, 'w': 192, 'h': 108, 'pattern': '%05d.jpg'}
+        from openkatana.effect_preview import _project_files
+        from openkatana.fx_color import write_cube
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            (root / 'luts').mkdir(); write_cube(root / 'luts' / 'warm.cube', 5, lambda r, g, b: (r, g, b * .8))
+            (root / 'shaders').mkdir()
+            (root / 'shaders' / 'invert.frag').write_text('void main() { vec4 c = texture(u_image, v_uv); fragColor = vec4(1. - c.rgb, c.a); }')
+            (root / 'shaders' / 'invert.shader.json').write_text(json.dumps({'openkatana_shader': 1, 'kind': 'effect', 'glsl': 'invert.frag'}))
             for name in local_fx.NAMES:
                 with self.subTest(effect=name):
                     out = root / name
@@ -161,6 +169,7 @@ class EveryLocalEffectPreviewsTests(unittest.TestCase):
                         Image.new('RGB', (192, 108), (40 * i, 90, 160)).save(out / 'source' / f'{i:05d}.jpg')
                     params = self.MINIMAL.get(name)
                     value, fonts = _font(root, out, name, check_effect(name, params), [])
+                    _project_files(root, out, name, value)
                     for still in (False, True):
                         edit = validate(preview_timeline(name, value, clip, 6, 30, still, fonts), out)
                         self.assertEqual(list(edit['shots'][0]['fx']), [name])

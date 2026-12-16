@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import copy
 from functools import partial
 from .http_runtime import LocalHTTPServer
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -314,10 +315,15 @@ def inspect_composition(root, doc, frame=0, width=None, height=None, preview=Non
                 'preview_images': [str(preview.resolve())] if preview else []}
 
 
-def render_composition(root, doc, out, width=None, height=None, video=True):
+def render_composition(root, doc, out, width=None, height=None, video=True, workers=1):
+    """`workers` browsers capture the frames (frame f goes to browser f mod workers), after the seeking and remount
+    checks in the first. Each extra browser loads the plugins, expands and mounts the document itself; its expansion must
+    match and one sample frame must match the first browser's, or the render is refused."""
+    from .page_render import in_parallel, workers_option
     root = Path(root).resolve(); out = Path(out).resolve()
     if not out.is_relative_to(root): raise ContractError('Composition outputs must stay inside the project')
     if type(video) is not bool: raise ContractError('video must be boolean')
+    workers_option(workers, 1)
     validate(doc, root); out.mkdir(parents=True, exist_ok=False); (out / 'frames').mkdir()
     with session(root, doc.get('plugins', [])) as (page, call, version):
         value = open_composition(root, doc, page, call, width, height); c = value['canvas']
@@ -333,12 +339,38 @@ def render_composition(root, doc, out, width=None, height=None, video=True):
         # A fresh mount also catches lifecycle state that only happened to settle during the first pass.
         call('mount', value)
         if forward != {f: digest_bytes(capture(f)) for f in picks}: raise ContractError('Composition differs after remount')
+        n = workers_option(workers, c['frames'])
+
+        def job(k, stop):
+            with session(root, doc.get('plugins', [])) as (page_k, call_k, _version):
+                if fingerprint(open_composition(root, doc, page_k, call_k, width, height)) != fingerprint(value):
+                    raise ContractError('Composition expanded differently in another browser')
+                def capture_k(f):
+                    call_k('frame', f)
+                    return page_k.screenshot(omit_background=True, animations='disabled')
+                check = picks[k % len(picks)]
+                if digest_bytes(capture_k(check)) != forward[check]:
+                    raise ContractError(f'Composition is not deterministic: frame {check} differs in a fresh browser')
+                for f in range(k, c['frames'], n):
+                    if stop.is_set(): return
+                    (out / 'frames' / f'{f:05d}.png').write_bytes(capture_k(f))
+        stop, join = in_parallel(n, job)
         measures = {}
-        for f in range(c['frames']):
-            (out / 'frames' / f'{f:05d}.png').write_bytes(capture(f))
-            if f in picks:
-                measures[str(f)] = call('measure')
+        try:
+            for f in range(0, c['frames'], n):
+                if stop.is_set(): break
+                (out / 'frames' / f'{f:05d}.png').write_bytes(capture(f))
+                if f in picks:
+                    measures[str(f)] = call('measure')
+                    measures[str(f)]['font_coverage'] = font_coverage(value, root, measures[str(f)])
+        except BaseException as e:
+            join(e)
+        join()
+        for f in picks:   # the samples another browser captured are measured here too
+            if str(f) not in measures:
+                call('frame', f); measures[str(f)] = call('measure')
                 measures[str(f)]['font_coverage'] = font_coverage(value, root, measures[str(f)])
+        measures = {str(f): measures[str(f)] for f in picks}
         if before != inputs(value, root): raise ContractError('Composition input changed during render')
         lifecycle = call('dispose')
     clip = {'frames_dir': (out / 'frames').relative_to(root).as_posix(), 'pattern': '%05d.png', 'n': c['frames'], 'fps': c['fps'], 'w': c['w'], 'h': c['h']}
@@ -346,7 +378,7 @@ def render_composition(root, doc, out, width=None, height=None, video=True):
                'document_sha256': fingerprint(doc), 'expanded_sha256': fingerprint(value), 'inputs': before,
                'runtime': {p.name: digest(p) for p in [Path(__file__), WEB/'composition.js', WEB/'composition_builtin.js', WEB/'composition.html']},
                'determinism_sample': picks, 'remount_match': True, 'measurements': measures, 'lifecycle': lifecycle,
-               'credits_used': 0, 'hosted_parity': 'not established'}
+               'credits_used': 0, 'hosted_parity': 'not established', **({'workers': n} if n > 1 else {})}
     if video:
         encode(out / 'frames', c, out / 'video.mp4'); receipt.update(video=str(out / 'video.mp4'), sha256=digest(out / 'video.mp4'))
     write_json(out / 'composition.json', doc); write_json(out / 'expanded.json', value); write_json(out / 'receipt.json', receipt)
@@ -381,18 +413,15 @@ def save_composition(root, path, document, revision):
     root = Path(root).resolve(); dest = local_path(root, path)
     if dest.suffix != '.json' or dest in (root/'timeline.json',root/'project.json'): raise ContractError('Use a composition .json path distinct from project/timeline')
     validate(document, root); dest.parent.mkdir(parents=True, exist_ok=True)
-    lock = dest.with_suffix('.json.lock')
-    acquired = False
-    try:
-        with lock.open('x', encoding='utf-8'):
-            acquired = True
-            old = json.loads(dest.read_text(encoding='utf-8')) if dest.exists() else None
-            if (fingerprint(old) if old is not None else None) != revision: raise ContractError('Composition changed; reload before saving')
-            if old is not None: write_json(root / '.openkatana/composition-history' / (fingerprint(old) + '.json'), old)
-            write_json(dest, document)
-    except FileExistsError as e: raise ContractError('Composition save is already in progress; inspect a stale lock before retrying') from e
-    finally:
-        if acquired: lock.unlink(missing_ok=True)
+    from .locks import exclusive, lock_file
+    key = hashlib.sha256(dest.relative_to(root).as_posix().encode()).hexdigest()[:16]
+    # The operating-system lock is released when its holder exits; the marker next to the file keeps 0.1.3 programs out.
+    with exclusive(lock_file(root, 'composition-' + key), 'Composition save is already in progress in another program; retry in a moment',
+                   legacy=dest.with_suffix('.json.lock')):
+        old = json.loads(dest.read_text(encoding='utf-8')) if dest.exists() else None
+        if (fingerprint(old) if old is not None else None) != revision: raise ContractError('Composition changed; reload before saving')
+        if old is not None: write_json(root / '.openkatana/composition-history' / (fingerprint(old) + '.json'), old)
+        write_json(dest, document)
     return {'path': dest.relative_to(root).as_posix(), 'revision': fingerprint(document)}
 
 

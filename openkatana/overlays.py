@@ -5,6 +5,10 @@ shot layer, drawn in array order (web/engine.js drawOverlays; docs/TIMELINE.md "
    "fit"}   another clip blended over the picture: texture plates (dust, film scratches, grain, light leaks)
   {"type": "adjust", "f0", "f1", "look", "amt"}
            an adjustment layer: a look applied to everything beneath it, mixed back at `amt`
+  {"type": "comp", "timeline": path, ...the clip fields}
+           another timeline of the project played as a layer (precomp.py)
+Clip and comp layers also take `transform`, `mask` and `matte`; adjustment layers take `mask` and `matte`
+(compositing.py).
 
 `opacity` and `amt` are a number or keyframes [[frame, value], ...] (absolute output frames, increasing, linear between
 keys, held before the first and after the last)."""
@@ -43,12 +47,21 @@ def validate(edit, clips, frames):
     from .expanded import look
     for i, o in enumerate(items):
         where = f'overlays[{i}]'
-        if not isinstance(o, dict) or o.get('type') not in ('clip', 'adjust'):
-            raise ContractError(f'{where}: type "clip" or "adjust"')
+        if not isinstance(o, dict) or o.get('type') not in ('clip', 'adjust', 'comp'):
+            raise ContractError(f'{where}: type "clip", "comp" or "adjust"')
         if o['type'] == 'clip':
-            fields(o, 'type clip f0 f1 src srcf speed fps loop blend opacity floor tint fit', where)
+            fields(o, 'type clip f0 f1 src srcf speed fps loop blend opacity floor tint fit transform mask matte', where)
+        elif o['type'] == 'comp':
+            fields(o, 'type timeline f0 f1 src srcf speed fps loop blend opacity floor tint fit transform mask matte', where)
         else:
-            fields(o, 'type f0 f1 look amt', where)
+            fields(o, 'type f0 f1 look amt mask matte', where)
+        from . import compositing
+        if 'transform' in o:
+            compositing.transform(o['transform'], where + '.transform', frames)
+        if 'mask' in o:
+            compositing.mask(o['mask'], where + '.mask', frames)
+        if 'matte' in o:
+            compositing.matte(o['matte'], where + '.matte', clips)
         for k in ('f0', 'f1'):
             if k not in o:
                 raise ContractError(f'{where}: f0 and f1 (or t0 and t1) are required')
@@ -63,7 +76,7 @@ def validate(edit, clips, frames):
             if 'amt' in o:
                 keyframes(o['amt'], where + '.amt', frames)
             continue
-        if o.get('clip') not in clips:
+        if o['type'] == 'clip' and o.get('clip') not in clips:
             raise ContractError(f'{where}.clip: a clip id from clips')
         if 'src' in o and 'srcf' in o:
             raise ContractError(f'{where}: use src or srcf, not both')
@@ -77,7 +90,7 @@ def validate(edit, clips, frames):
             number(o['fps'], where + '.fps', 1, 240)
         if o.get('loop', 'loop') not in LOOPS:
             raise ContractError(f'{where}.loop: {", ".join(LOOPS)}')
-        if o.get('blend', 'screen') not in BLENDS:
+        if o.get('blend', 'normal' if o['type'] == 'comp' else 'screen') not in BLENDS:
             raise ContractError(f'{where}.blend: {", ".join(BLENDS)}')
         if o.get('fit', 'cover') not in FITS:
             raise ContractError(f'{where}.fit: {", ".join(FITS)}')

@@ -111,7 +111,7 @@ class AudioCopyMuxTests(unittest.TestCase):
         short = self.root / 'short.m4a'
         ffmpeg('-i', self.track, '-map', '0:a:0', '-c', 'copy', '-frames:a', n - 2, short)
         real = module.encode
-        with mock.patch.object(module, 'encode', lambda frames, canvas, movie, soundtrack=None, mixed=None: real(frames, canvas, movie, short, mixed)), \
+        with mock.patch.object(module, 'encode', lambda frames, canvas, movie, soundtrack=None, mixed=None, **kw: real(frames, canvas, movie, short, mixed, **kw)), \
              self.assertRaisesRegex(RuntimeError, rf'failed its contract: copied soundtrack lost 2 of {n} packets / \d+\.\d ms'):
             module.render(self.root / 't.json', self.root / 'bad')
         bad = json.loads((self.root / 'bad' / 'receipt.json').read_text(encoding='utf-8'))

@@ -67,6 +67,27 @@ class HookTests(unittest.TestCase):
         self.assertEqual(px, (0, 255, 0))                                               # the hook still drew
 
     @unittest.skipUnless(_chrome(), 'needs Chrome and ffmpeg')
+    def test_a_stateful_hook_before_a_time_effect_draws_the_same_with_the_frame_cache(self):
+        # The cross-frame cache would call this hook fewer times, and its counter would draw elsewhere; timelines
+        # with hooks are therefore never cached across frames.
+        from unittest import mock
+        from openkatana import render as module
+        (self.root / 'hook.js').write_text(
+            "let calls = 0;\nOpenKatanaHooks.layer('count', {phase: 'post', order: 1, draw(ctx, p, s) {"
+            " ctx.fillStyle = '#ffff00'; ctx.fillRect((calls++ * 5) % s.W, 2, 4, 4); }});\n", encoding='utf-8')
+        e = self.edit(hooks={'src': 'hook.js', 'layers': ['count']}, text=[])
+        e['canvas']['frames'] = 6; e['shots'][0].update(f1=6, fx={'count': True, 'local_echo': {'echo_time': -.034, 'number_of_echoes': 2, 'operator': 'maximum'}})
+        (self.root / 't.json').write_text(json.dumps(e))
+        cached = module.render(self.root / 't.json', self.root / 'cached')
+        real_open = module.open_engine
+        def uncached(page, port):
+            real_open(page, port); page.evaluate('() => { window.OPENKATANA_NO_FRAME_CACHE = true; }')
+        with mock.patch.object(module, 'open_engine', uncached):
+            plain = module.render(self.root / 't.json', self.root / 'plain')
+        self.assertEqual(cached['frame_hashes'], plain['frame_hashes'])
+        self.assertGreater(len(set(plain['frame_hashes'].values())), 1)   # the counter moves the square
+
+    @unittest.skipUnless(_chrome(), 'needs Chrome and ffmpeg')
     def test_prepared_images_are_loaded_before_draw_and_recorded(self):
         from openkatana.render import render
         (self.root / 'tex').mkdir()

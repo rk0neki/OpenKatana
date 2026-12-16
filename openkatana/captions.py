@@ -3,6 +3,7 @@ karaoke word highlight), and SRT / WebVTT export. No transcription happens here 
 (e.g. a transcript made elsewhere) or an existing SRT/VTT, and must be checked against the audio by the editor.
 
 Accepted word files: [[t0, t1, "word"], ...], [{"start"|"t0", "end"|"t1", "word"|"text"}, ...], or {"words": [...]}.
+A {"words": [...], "lines": [[first, last], ...]} file (lyrics.py writes one) gives its own caption lines.
 SRT/VTT cues are used as ready-made groups (no per-word timing, so karaoke spreads each cue's words evenly)."""
 import json
 import re
@@ -47,6 +48,7 @@ def read_words(path):
             groups.append(list(range(start, len(words))))
         return words, groups
     data = json.loads(raw)
+    spans = data.get('lines') if isinstance(data, dict) else None
     data = data.get('words', data) if isinstance(data, dict) else data
     words = []
     for i, w in enumerate(data if isinstance(data, list) else []):
@@ -62,7 +64,17 @@ def read_words(path):
         words.append((float(t0), float(t1), text.strip()))
     if not words:
         raise ContractError(f'{path.name}: no words')
-    return words, None
+    if spans is None:
+        return words, None
+    groups, expect = [], 0
+    for k, span in enumerate(spans if isinstance(spans, list) else [None]):
+        if not (isinstance(span, list) and len(span) == 2 and all(isinstance(v, int) and not isinstance(v, bool) for v in span)
+                and span[0] == expect and span[0] <= span[1] < len(words)):
+            raise ContractError(f'{path.name}: lines[{k}] must be [first, last] word numbers that follow on from the line before')
+        groups.append(list(range(span[0], span[1] + 1))); expect = span[1] + 1
+    if expect != len(words):
+        raise ContractError(f'{path.name}: lines must cover every word')
+    return words, groups
 
 
 def group(words, max_chars=32, max_words=7, max_gap=.6, max_duration=3.0):

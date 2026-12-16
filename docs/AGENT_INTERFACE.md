@@ -69,7 +69,7 @@ client permissions globally.
    CLI previews return file paths for the agent's image-reading tool.
 7. Call `start_render` with a stable request ID such as `first-cut-v1`. It returns
    a job immediately. Poll `get_render`; a repeated request ID reuses the job.
-   A changed timeline needs a new request ID. A failed/interrupted job is never
+   A changed timeline or different render options need a new request ID. A failed/interrupted job is never
    automatically restarted under the old ID.
 8. Inspect the resulting video and its audio where the client supports playback,
    plus selected full-quality output frames. Record an honest `review_render`:
@@ -82,7 +82,7 @@ Do not publish, upload, download models or submit paid/hosted jobs automatically
 
 ## Same tools through the CLI
 
-`openkatana tools` lists the same 75 named operations and arguments as MCP (unknown arguments are rejected on both).
+`openkatana tools` lists the same 83 named operations and arguments as MCP (unknown arguments are rejected on both).
 Every operation can be called without an MCP connection:
 
 ```powershell

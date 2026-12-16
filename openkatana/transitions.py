@@ -35,6 +35,7 @@ SPECS = {
              {'shape': ('linear', 'circle', 'diamond', 'box', 'star', 'clock', 'barn', 'strips'), 'dir': ('rtl', 'ltr', 'ttb', 'btt'), 'mode': ('open', 'close'), 'ease': EASES}),
     'zoom': (.4, {'mode': 'through', 'out_scale': 3.0, 'in_scale': .55, 'center': [.5, .5], 'split': .55, 'shutter': .5}, {'mode': ('through', 'punch')}),
     'datamosh': (.5, {'block': 16, 'drift': .08, 'split': .0, 'seed': 0}, {}),
+    'shader': (.5, {}, {}),   # a shader plugin (shaders.py): src plus the plugin's own params
 }
 NUMERIC = {'out': (0, 10), 'hold': (0, 10), 'in': (0, 10), 'pre_frames': (0, 60), 'peak_frames': (0, 30), 'tau': (.001, 5), 'cutoff': (.0001, .99),
            'split': (0, 1), 'intensity': (0, 2), 'seed': (0, 2 ** 31), 'strength': (0, 3), 'radius': (.05, 4), 'chroma': (0, .5), 'vignette': (0, 1),
@@ -69,6 +70,14 @@ def validate_transition(spec, where):
     if not isinstance(spec, dict) or spec.get('type') not in SPECS:
         raise ContractError(f'{where}: transition needs a type: {", ".join(SPECS)}')
     kind = spec['type']; defaults, choices = SPECS[kind][1], SPECS[kind][2]
+    if kind == 'shader':
+        from .shaders import shape
+        shape(spec, where, 'transition')
+        if 'd' in spec:
+            number(spec['d'], where + '.d', .02, 10)
+        if spec.get('align', 'center') not in ('center', 'start', 'end'):
+            raise ContractError(f'{where}.align: use center, start or end')
+        return   # the params are checked against the plugin's manifest (shaders.check)
     fields(spec, 'type d align ' + ' '.join(defaults), where)
     if 'd' in spec:
         if kind == 'flash':

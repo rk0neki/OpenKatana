@@ -9,6 +9,8 @@
     if (pic.getContext && pic.width === w && pic.height === h) return pic.getContext('2d').getImageData(0, 0, w, h).data;
     const b = buffer(w, h), x = b.getContext('2d'); x.drawImage(pic, 0, 0, w, h); return x.getImageData(0, 0, w, h).data;
   };
+  let accBuffer = null;
+  const accumulator = n => (accBuffer && accBuffer.length === n ? accBuffer : (accBuffer = new Float32Array(n)));
   // the picture `offset` frames away (0: the picture as it stands, no nested render)
   const frameAt = (s, here, offset) => (offset === 0 ? here : s.shotAt(s.frame + offset));
 
@@ -37,15 +39,23 @@
       return;
     }
     if (images.length === 1 && images[0][0] >= 1 && op !== 'minimum') return;   // the frame alone at full intensity
-    const N = w * h * 4, acc = new Float32Array(N);
+    // The output is opaque (alpha 255), so only the colour channels are accumulated; one buffer is reused per size.
+    const N = w * h * 4, acc = accumulator(N);
     let wsum = 0;
-    if (op === 'minimum') acc.fill(Infinity);
+    acc.fill(op === 'minimum' ? Infinity : 0);
     for (const [I, pic] of images) {
       const d = pixelsOf(pic, w, h);
-      if (op === 'add' || op === 'blend') for (let i = 0; i < N; i++) acc[i] += I * d[i];
-      else if (op === 'maximum') for (let i = 0; i < N; i++) { const v = I * d[i]; if (v > acc[i]) acc[i] = v; }
-      else if (op === 'minimum') for (let i = 0; i < N; i++) { const v = I * d[i]; if (v < acc[i]) acc[i] = v; }
-      else if (op === 'screen') for (let i = 0; i < N; i++) acc[i] = 255 - (255 - acc[i]) * (255 - I * d[i]) / 255;
+      if (op === 'add' || op === 'blend') for (let i = 0; i < N; i += 4) { acc[i] += I * d[i]; acc[i + 1] += I * d[i + 1]; acc[i + 2] += I * d[i + 2]; }
+      else if (op === 'maximum') for (let i = 0; i < N; i += 4) {
+        let v = I * d[i]; if (v > acc[i]) acc[i] = v; v = I * d[i + 1]; if (v > acc[i + 1]) acc[i + 1] = v; v = I * d[i + 2]; if (v > acc[i + 2]) acc[i + 2] = v;
+      }
+      else if (op === 'minimum') for (let i = 0; i < N; i += 4) {
+        let v = I * d[i]; if (v < acc[i]) acc[i] = v; v = I * d[i + 1]; if (v < acc[i + 1]) acc[i + 1] = v; v = I * d[i + 2]; if (v < acc[i + 2]) acc[i + 2] = v;
+      }
+      else if (op === 'screen') for (let i = 0; i < N; i += 4) {
+        acc[i] = 255 - (255 - acc[i]) * (255 - I * d[i]) / 255; acc[i + 1] = 255 - (255 - acc[i + 1]) * (255 - I * d[i + 1]) / 255;
+        acc[i + 2] = 255 - (255 - acc[i + 2]) * (255 - I * d[i + 2]) / 255;
+      }
       wsum += I;
     }
     const im = ctx.getImageData(0, 0, w, h), o = im.data, k = op === 'blend' ? (wsum > 0 ? 1 / wsum : 0) : 1;

@@ -100,7 +100,18 @@ def effect(name, value, where):
 
 
 def camera(cam, where):
-    fields(cam, 'fit z ax ay sx sy rot mir cover crop type lock ld lx ly z0 z1 kick kick_rate lockRot shutter local_measured ' + ' '.join(CAMERA), where)
+    fields(cam, 'fit z ax ay sx sy rot mir cover crop type lock ld lx ly z0 z1 kick kick_rate lockRot shutter local_measured follow keys ' + ' '.join(CAMERA), where)
+    if 'keys' in cam:   # a keyframed move: {x, y, z, roll_deg} over the shot (compositing.py)
+        from .compositing import camera_keys
+        camera_keys(cam['keys'], where + '.keys')
+    if 'follow' in cam and cam['follow'] is not False:   # pan to keep the clip track's subject at (lx, ly); tracking.py
+        f = {} if cam['follow'] is True else cam['follow']
+        if not isinstance(f, dict):
+            raise ContractError(f'{where}.follow: true or {{lx, ly, smooth, deadband}}')
+        fields(f, 'lx ly smooth deadband', where + '.follow')
+        for k, hi in (('lx', 1), ('ly', 1), ('smooth', 5), ('deadband', .5)):
+            if k in f:
+                number(f[k], f'{where}.follow.{k}', 0, hi)
     if 'local_measured' in cam:
         measured(cam['local_measured'], where + '.local_measured')
     if 'shutter' in cam:

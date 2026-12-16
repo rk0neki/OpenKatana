@@ -1,5 +1,5 @@
 'use strict';
-window.OpenKatanaText = (ctx, item, elapsed, duration, fps, W, H, jitter=[0,0], face=null) => {
+window.OpenKatanaText = (ctx, item, elapsed, duration, fps, W, H, jitter=[0,0], face=null, pin=null) => {
   if(elapsed<0 || elapsed>=duration) return;
   let scale=1, alpha=item.alpha ?? 1;
   const progress=Math.max(0,Math.min(1,elapsed/(item.anim_d ?? (item.anim==='fade'?.15:.1))));
@@ -35,6 +35,11 @@ window.OpenKatanaText = (ctx, item, elapsed, duration, fps, W, H, jitter=[0,0], 
     y=f.y+(o[0]*Math.sin(f.a)+o[1]*Math.cos(f.a))*f.D;
     rot+=f.a;
     if(item.size_eu!=null)size=Math.max(item.min ?? 1,Math.min(item.max ?? 2000,f.D*item.size_eu));
+  }
+  if(item.anchor==='track') {   // pinned to an object track: the engine places it (pinAt) and skips frames without one
+    if(!pin)return;
+    x=pin.x;y=pin.y;rot+=pin.a;
+    if(item.size_box!=null)size=Math.max(item.min ?? 1,Math.min(item.max ?? 2000,pin.h*item.size_box));
   }
   const font=(kind=item.kind ?? 'bold',override=true)=>`${override && item.style!=null?item.style:kind==='thin'?'normal':'italic'} ${override && item.weight!=null?item.weight:kind==='thin'?300:kind==='heavy'?900:800} ${Math.round(size)}px ${JSON.stringify(item.family)}`;
   ctx.save();

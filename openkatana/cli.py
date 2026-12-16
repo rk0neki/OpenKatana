@@ -34,7 +34,7 @@ def main():
     for verb in ('check','render'):
         q=s.add_parser(verb);q.add_argument('document',type=Path);q.add_argument('--project',type=Path,help='Asset root; defaults to document folder')
         q.add_argument('--width',type=int);q.add_argument('--height',type=int)
-        if verb=='render':q.add_argument('--out',type=Path,required=True);q.add_argument('--no-video',action='store_true')
+        if verb=='render':q.add_argument('--out',type=Path,required=True);q.add_argument('--no-video',action='store_true');q.add_argument('--workers',type=int,default=1,help='Browsers sharing the frames (1-16)')
         else:q.add_argument('--frame',type=int,default=0)
     p=sub.add_parser('morph-images',help='Local feature/landmark image warp with an importable video plate')
     p.add_argument('source',type=Path);p.add_argument('target',type=Path);p.add_argument('--out',type=Path,required=True)
@@ -58,6 +58,11 @@ def main():
     p.add_argument('timeline', type=Path)
     p = sub.add_parser('render', help='Render a timeline into a new output directory')
     p.add_argument('timeline', type=Path); p.add_argument('--out', required=True, type=Path)
+    p.add_argument('--workers', help="Browsers rendering frames at once: 1..32 or 'auto' (frames are identical for any count)")
+    p.add_argument('--stream', action=argparse.BooleanOptionalAction, default=None, help='Pipe frames into FFmpeg instead of writing PNG files')
+    p.add_argument('--gpu', action=argparse.BooleanOptionalAction, default=None, help='Let the browser use the graphics card (frames may differ slightly between machines)')
+    p.add_argument('--encoder', choices=['libx264', 'auto', 'h264_nvenc', 'hevc_nvenc', 'av1_nvenc', 'h264_qsv', 'hevc_qsv', 'av1_qsv', 'h264_amf', 'hevc_amf', 'h264_videotoolbox', 'hevc_videotoolbox', 'libsvtav1'], help='Video encoder; unavailable hardware encoders fall back to libx264')
+    p.add_argument('--master', choices=['prores_hq', 'prores_422', 'dnxhr_hq', 'dnxhr_hqx'], help='also write master.mov (ProRes or DNxHR, 24-bit PCM) beside video.mp4')
     p = sub.add_parser('prepare', help='Extract a CFR source into lossless frames')
     p.add_argument('source', type=Path); p.add_argument('--out', required=True, type=Path)
     p = sub.add_parser('comfy-submit', help='Submit a local or explicitly authorized paid Comfy Cloud workflow')
@@ -143,7 +148,7 @@ def main():
             else:
                 root=(args.project or args.document.parent).resolve();doc=json.loads(args.document.read_text(encoding='utf-8'))
                 if args.composition_command=='check':result=composition.inspect_composition(root,doc,args.frame,args.width,args.height)
-                else:result=composition.render_composition(root,doc,args.out,args.width,args.height,not args.no_video)
+                else:result=composition.render_composition(root,doc,args.out,args.width,args.height,not args.no_video,workers=args.workers)
         elif args.command == 'morph-images':
             from .image_morph import morph_images
             result=morph_images(args.source,args.target,args.out,args.width,args.height,args.fps,args.frames,json.loads(args.points.read_text(encoding='utf-8')) if args.points else None)
@@ -189,8 +194,9 @@ def main():
             validate(json.loads(args.timeline.read_text(encoding='utf-8')), args.timeline.resolve().parent)
             result = {'valid': True}
         elif args.command == 'render':
-            from .render import render
-            result = render(args.timeline, args.out)
+            from .render import environment_options, render
+            result = render(args.timeline, args.out, **environment_options(
+                {'workers': args.workers, 'stream': args.stream, 'gpu': args.gpu, 'encoder': args.encoder}), master=args.master)
         elif args.command == 'prepare':
             from .render import prepare
             result = prepare(args.source, args.out)

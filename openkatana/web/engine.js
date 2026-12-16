@@ -3,7 +3,8 @@
 window.OpenKatana = (() => {
   let edit, canvas, ctx, filterBuffer, plateBuffer, maskBuffer, subjectBuffer, outlineBuffer, bufA, bufB, overlayBuffer, holdBuffer;
   const images = new Map();
-  const faceTracks = new Map();
+  const faceTracks = new Map(), faceRows = new Map(), followPaths = new Map(), objectTracks = new Map();
+  let pinsDrawn = null;   // the pins drawn on the frame being rendered (frame-trace.json "pins")
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
   function wrap(index, count, mode) {
     if (mode === 'loop') return ((index % count) + count) % count;
@@ -109,7 +110,38 @@ window.OpenKatana = (() => {
     }
     return fx;
   }
-  function cameraMatrix(cam, fx, clip, W, H, elapsed, duration, frame, speed, trackedFace) {
+  // The follow camera's point per source frame (tracking.py follow_path does the same): track box centres, gaps held
+  // from the nearest tracked frame, Gaussian-smoothed over `smooth` seconds, then held while the subject stays within
+  // `deadband` of it. Computed once over the whole track, so it does not depend on the order frames are drawn in.
+  function followAt(id, spec, index) {
+    if (!spec || !faceRows.has(id)) return null;
+    const f = spec === true ? {} : spec, smooth = f.smooth ?? .5, band = f.deadband ?? .02, key = `${id}|${smooth}|${band}`;
+    if (!followPaths.has(key)) {
+      const clip = edit.clips[id], [fw, fh] = clip.faces_size ?? [clip.w, clip.h], sx = clip.w / fw, sy = clip.h / fh;
+      const c = faceRows.get(id).map(r => r?.box ? [(r.box[0] + r.box[2] / 2) * sx, (r.box[1] + r.box[3] / 2) * sy] : null);
+      const valid = c.map((v, i) => v ? i : -1).filter(i => i >= 0), n = c.length;
+      const filled = c.map((v, i) => v ?? c[valid.reduce((a, b) => (Math.abs(b - i) < Math.abs(a - i) ? b : a))]);
+      const sigma = Math.max(1e-6, smooth * clip.fps), reach = Math.ceil(3 * sigma), path = [];
+      for (let i = 0; i < n; i++) {
+        let x = 0, y = 0, t = 0;
+        for (let j = Math.max(0, i - reach); j < Math.min(n, i + reach + 1); j++) {
+          const w = Math.exp(-((j - i) ** 2) / (2 * sigma * sigma)); x += filled[j][0] * w; y += filled[j][1] * w; t += w;
+        }
+        path.push([x / t, y / t]);
+      }
+      const p = [...path[0]], out = [];
+      for (const q of path) {
+        for (const [k, span] of [[0, clip.w], [1, clip.h]]) {
+          const d = q[k] - p[k], b = band * span;
+          if (Math.abs(d) > b) p[k] += d - Math.sign(d) * b;
+        }
+        out.push([p[0], p[1]]);
+      }
+      followPaths.set(key, valid.length ? out : null);
+    }
+    return followPaths.get(key)?.[index] ?? null;
+  }
+  function cameraMatrix(cam, fx, clip, W, H, elapsed, duration, frame, speed, trackedFace, followPoint) {
     const factors = {cover:Math.max(W/clip.w,H/clip.h),contain:Math.min(W/clip.w,H/clip.h),width:W/clip.w,height:H/clip.h};
     let scale = factors[cam.fit ?? 'cover'] * (cam.z ?? 1), angle = cam.rot ?? 0;
     const locked=(cam.type==='facelock'||cam.lock===true)&&trackedFace;
@@ -119,6 +151,11 @@ window.OpenKatana = (() => {
       angle=-trackedFace.a*(cam.lockRot ?? 1);
     }
     let dx = 0, dy = 0;
+    if (cam.keys) {   // a keyframed move (compositing.py camera_keys): seconds from the shot start, effect eases
+      const k = cam.keys, at = OpenKatanaLocal.util.keyedT;
+      scale *= at(k.z, elapsed, 1); dx += at(k.x, elapsed, 0) * W; dy += at(k.y, elapsed, 0) * H;
+      angle += at(k.roll_deg, elapsed, 0) * Math.PI / 180;
+    }
     const get = name => options(cam[name] ?? fx[name]);
     const zoom = get('zoom');
     if (zoom) scale *= (zoom.z0 ?? 1) + ((zoom.z1 ?? 1.08)-(zoom.z0 ?? 1))*ease(elapsed/duration,zoom.ease ?? 'out3');
@@ -192,8 +229,10 @@ window.OpenKatana = (() => {
     let anchorX=(cam.ax ?? .5)*clip.w,anchorY=(cam.ay ?? .5)*clip.h;
     if(cam.crop!=null) {anchorX=(Array.isArray(cam.crop)?cam.crop[0]:.5)*clip.w;anchorY=(Array.isArray(cam.crop)?cam.crop[1]:cam.crop)*clip.h;}
     if(locked){anchorX=trackedFace.x;anchorY=trackedFace.y;}
-    const targetX=(locked?(cam.lx ?? .5):(cam.sx ?? .5))*W+dx,targetY=(locked?(cam.ly ?? .4):(cam.sy ?? .5))*H+dy;
-    if(locked?cam.cover!==false:(cam.cover || cam.crop!=null)) {
+    const follow=!locked&&followPoint?(cam.follow===true?{}:cam.follow):null;   // the subject's smoothed point to the target
+    if(follow){anchorX=followPoint[0];anchorY=followPoint[1];}
+    const targetX=(locked?(cam.lx ?? .5):follow?(follow.lx ?? .5):(cam.sx ?? .5))*W+dx,targetY=(locked?(cam.ly ?? .4):follow?(follow.ly ?? .5):(cam.sy ?? .5))*H+dy;
+    if(locked?cam.cover!==false:(cam.cover || cam.crop!=null || follow)) {
       const c=Math.cos(angle),s=Math.sin(angle);
       const needed=Math.max((Math.abs(c)*W+Math.abs(s)*H)/clip.w,(Math.abs(s)*W+Math.abs(c)*H)/clip.h);
       if(needed>scale*1.0001) scale=needed*1.003;
@@ -250,6 +289,18 @@ window.OpenKatana = (() => {
       }
     }
   }
+  // A parameter {audio, band, min, max, ...} follows the sound: min + (max - min) x the level the render attached for
+  // this frame (audio_react.py). Without the levels (an unsaved draft in Studio) it holds min.
+  function bound(item, frame) {
+    const p = item.params, env = edit._envelopes;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return item;
+    let out = null;
+    for (const [k, v] of Object.entries(p)) if (v && typeof v === 'object' && !Array.isArray(v) && 'audio' in v) {
+      const e = env?.[v._key], level = e ? e[Math.min(e.length - 1, Math.max(0, frame))] : 0;
+      (out ??= {...p})[k] = v.min + (v.max - v.min) * level;
+    }
+    return out ? {...item, params: out} : item;
+  }
   function composition(shot,fx) {
     const orders = {...OpenKatanaEffects.orders,...OpenKatanaLocal.orders,...OpenKatanaDecor.orders,invert:16,tint:51,white:60,flash:61,dip:62,strobe:63,letterbox:70};
     const decorPhase = type => OpenKatanaDecor.orders[type] != null ? (OpenKatanaDecor.phase[type] ?? 'over') : undefined;
@@ -305,6 +356,82 @@ window.OpenKatana = (() => {
     }
     return value[value.length-1][1];
   }
+  // Overlay compositing (compositing.py): animated values are a value or keyframes [[frame, value, ease?], ...] in
+  // output frames, eased like effect keyframes; `depth` says how deep a static value nests (0 number, 1 [x, y], 2 path).
+  const deepMix = (a, b, u) => Array.isArray(a) ? a.map((x, i) => deepMix(x, b[i], u)) : a + (b - a) * u;
+  function animatedAt(v, frame, fallback, depth = 0) {
+    if (v == null) return fallback;
+    let probe = v; for (let d = 0; d <= depth; d++) { if (!Array.isArray(probe)) return v; probe = probe[0]; }
+    if (depth > 0 && !Array.isArray(v[0][1])) return v;   // a static [x, y] or path, not keyframes
+    if (frame <= v[0][0]) return v[0][1];
+    for (let i = 1; i < v.length; i++) if (frame < v[i][0]) {
+      const [f0, a, e] = v[i-1], [f1, b] = v[i];
+      return e === 'hold' ? a : deepMix(a, b, OpenKatanaLocal.util.shape((frame - f0) / (f1 - f0), e));
+    }
+    return v[v.length-1][1];
+  }
+  let layerBuffers = null;   // [mask, matte, scratch], made on first use
+  let padded = null;
+  const paddedBuffer = (w, h) => (padded && padded.width === w && padded.height === h ? padded : (padded = buffer(w, h)));
+  const layerBuffer = i => (layerBuffers ??= [0, 1, 2].map(() => buffer(canvas.width, canvas.height)))[i];
+  // the layer's coverage: its shape mask (feathered) and its track matte, both in canvas space; null when it has neither
+  async function coverage(o, frame) {
+    if (!o.mask && !o.matte) return null;
+    const W = canvas.width, H = canvas.height, out = layerBuffer(0), c = out.getContext('2d', {willReadFrequently: true});
+    c.resetTransform(); c.globalAlpha = 1; c.filter = 'none'; c.globalCompositeOperation = 'source-over'; c.clearRect(0, 0, W, H);
+    if (o.mask) {
+      // drawn into a frame padded past the canvas edges, so a soft edge only fades where the shape has an edge
+      const m = o.mask, feather = animatedAt(m.feather, frame, 0), pad = feather > 0 ? Math.ceil(feather * 1.5) + 2 : 0;
+      const target = pad ? paddedBuffer(W + 2 * pad, H + 2 * pad).getContext('2d') : c;
+      target.resetTransform(); target.globalAlpha = 1; target.filter = 'none'; target.globalCompositeOperation = 'source-over';
+      target.clearRect(0, 0, W + 2 * pad, H + 2 * pad); target.fillStyle = '#fff';
+      if (m.invert) { target.fillRect(0, 0, W + 2 * pad, H + 2 * pad); target.globalCompositeOperation = 'destination-out'; }
+      if (pad) target.filter = `blur(${feather / 2}px)`;   // feather: the width of the soft edge, about 2 sigma
+      target.translate(pad, pad); target.beginPath();
+      if (m.shape === 'path') {
+        const pts = animatedAt(m.path, frame, null, 2), P = p => [p[0] * W, p[1] * H];
+        const out_ = p => p.length === 6 ? [p[4] * W, p[5] * H] : P(p), in_ = p => p.length === 6 ? [p[2] * W, p[3] * H] : P(p);
+        target.moveTo(...P(pts[0]));
+        for (let i = 1; i <= pts.length; i++) { const a = pts[i - 1], b = pts[i % pts.length]; target.bezierCurveTo(...out_(a), ...in_(b), ...P(b)); }
+        target.closePath();
+      } else {
+        const [x0, y0, x1, y1] = animatedAt(m.box, frame, null, 1);
+        if (m.shape === 'rect') target.rect(x0 * W, y0 * H, (x1 - x0) * W, (y1 - y0) * H);
+        else target.ellipse((x0 + x1) / 2 * W, (y0 + y1) / 2 * H, (x1 - x0) / 2 * W, (y1 - y0) / 2 * H, 0, 0, 2 * Math.PI);
+      }
+      target.fill(); target.filter = 'none'; target.globalCompositeOperation = 'source-over'; target.resetTransform();
+      if (pad) c.drawImage(target.canvas, -pad, -pad);
+    } else { c.fillStyle = '#fff'; c.fillRect(0, 0, W, H); }
+    if (o.matte) {
+      const t = o.matte, clip = edit.clips[t.clip], elapsed = (frame - o.f0 + .5) / edit.canvas.fps;
+      const start = t.srcf != null ? t.srcf / clip.fps + 1e-7 : (t.src ?? 0);
+      const picture = await image(clip, wrap(Math.floor((start + (t.speed ?? 1) * elapsed) * clip.fps), clip.n, t.loop ?? 'loop'));
+      const mb = layerBuffer(1), mc = mb.getContext('2d', {willReadFrequently: true});
+      mc.resetTransform(); mc.globalAlpha = 1; mc.filter = 'none'; mc.globalCompositeOperation = 'source-over'; mc.clearRect(0, 0, W, H);
+      mc.drawImage(picture, ...fitRect(t.fit ?? 'cover', clip.w, clip.h, W, H));
+      const mode = t.mode ?? 'alpha';
+      if (mode !== 'alpha') {   // luma (Rec. 709) or inverted, written into the alpha channel
+        const img = mc.getImageData(0, 0, W, H), d = img.data, luma = mode.startsWith('luma'), inv = mode.endsWith('inverted');
+        for (let i = 0; i < d.length; i += 4) {
+          let a = luma ? (.2126 * d[i] + .7152 * d[i + 1] + .0722 * d[i + 2]) * d[i + 3] / 255 : d[i + 3];
+          if (inv) a = 255 - a;
+          d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = a;
+        }
+        mc.putImageData(img, 0, 0);
+      }
+      c.globalCompositeOperation = 'destination-in'; c.drawImage(mb, 0, 0); c.globalCompositeOperation = 'source-over';
+    }
+    return out;
+  }
+  // where a clip layer's picture goes: its fit rectangle, then the transform about its anchor
+  function place(c, o, frame, picture, clip, W, H) {
+    const rect = fitRect(o.fit ?? 'cover', clip.w, clip.h, W, H);
+    if (!o.transform) return c.drawImage(picture, ...rect);
+    const t = o.transform, [px, py] = animatedAt(t.pos, frame, [.5, .5], 1), [ax, ay] = t.anchor ?? [.5, .5];
+    c.save(); c.translate(px * W, py * H); c.rotate(animatedAt(t.rot, frame, 0) * Math.PI / 180);
+    const s = animatedAt(t.scale, frame, 1); c.scale(s, s);
+    c.drawImage(picture, -ax * rect[2], -ay * rect[3], rect[2], rect[3]); c.restore();
+  }
   function fitRect(mode, w, h, W, H) {
     if (mode === 'stretch') return [0, 0, W, H];
     const s = mode === 'contain' ? Math.min(W/w, H/h) : Math.max(W/w, H/h);
@@ -319,10 +446,16 @@ window.OpenKatana = (() => {
         const amt = clamp(keyed(o.amt, frame, 1), 0, 1);
         if (amt > 0) {
           const hold = holdBuffer.getContext('2d'); hold.clearRect(0, 0, W, H); hold.drawImage(canvas, 0, 0);
+          const cover = await coverage(o, frame);
           const elapsed = (frame + .5 - o.f0) / fps, duration = (o.f1 - o.f0) / fps, lk = animate(o.look, elapsed, duration);
           if (lk.type === 'studio') OpenKatanaStudio.apply(ctx, lk, {W, H, frame, elapsed, duration, fps, hash:noise, mask:null});
           else OpenKatanaEffects.look(ctx, lk, frame, noise);
-          if (amt < 1) {
+          if (cover) {   // the untouched picture back where the mask and matte leave it (and at 1 - amt inside)
+            hold.globalCompositeOperation = 'destination-out'; hold.globalAlpha = amt; hold.drawImage(cover, 0, 0);
+            hold.globalCompositeOperation = 'source-over'; hold.globalAlpha = 1;
+            ctx.resetTransform(); ctx.filter = 'none'; ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+            ctx.drawImage(holdBuffer, 0, 0);
+          } else if (amt < 1) {
             ctx.resetTransform(); ctx.filter = 'none'; ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1 - amt;
             ctx.drawImage(holdBuffer, 0, 0);
           }
@@ -335,15 +468,17 @@ window.OpenKatana = (() => {
           if (o.fps) elapsed = (Math.floor(elapsed * o.fps) + .5) / o.fps;
           const start = o.srcf != null ? o.srcf / clip.fps + 1e-7 : (o.src ?? 0);
           const picture = await image(clip, wrap(Math.floor((start + (o.speed ?? 1) * elapsed) * clip.fps), clip.n, o.loop ?? 'loop'));
-          const oc = overlayBuffer.getContext('2d'), rect = fitRect(o.fit ?? 'cover', clip.w, clip.h, W, H), f = o.floor ?? 0;
+          const oc = overlayBuffer.getContext('2d'), f = o.floor ?? 0;
           oc.resetTransform(); oc.globalAlpha = 1; oc.globalCompositeOperation = 'source-over'; oc.clearRect(0, 0, W, H);
           // floor: levels (x - f) / (1 - f), as brightness(k) then contrast(c) with c k = 1 / (1 - f), (1 - c) / 2 = -f / (1 - f)
           if (f > 0) { const sl = 1 / (1 - f), c = 1 + 2 * f * sl; oc.filter = `brightness(${sl / c}) contrast(${c})`; }
-          oc.drawImage(picture, ...rect); oc.filter = 'none';
+          place(oc, o, frame, picture, clip, W, H); oc.filter = 'none';
           if (o.tint) {   // multiply by the tint, then restore the picture's own coverage (fit: contain leaves margins)
             oc.globalCompositeOperation = 'multiply'; oc.fillStyle = o.tint; oc.fillRect(0, 0, W, H);
-            oc.globalCompositeOperation = 'destination-in'; oc.drawImage(picture, ...rect); oc.globalCompositeOperation = 'source-over';
+            oc.globalCompositeOperation = 'destination-in'; place(oc, o, frame, picture, clip, W, H); oc.globalCompositeOperation = 'source-over';
           }
+          const cover = await coverage(o, frame);
+          if (cover) { oc.globalCompositeOperation = 'destination-in'; oc.drawImage(cover, 0, 0); oc.globalCompositeOperation = 'source-over'; }
           ctx.globalCompositeOperation = OVERLAY_OPS[o.blend ?? 'screen'] ?? o.blend ?? 'screen'; ctx.globalAlpha = opacity;
           ctx.drawImage(overlayBuffer, 0, 0);
         }
@@ -374,8 +509,9 @@ window.OpenKatana = (() => {
     if (miss.length) throw Error(`Hook script ${hooks.src} did not register ${miss.join(', ')}`);
   }
   async function boot(value) {
-    faceTracks.clear();
+    faceTracks.clear(); faceRows.clear(); followPaths.clear(); objectTracks.clear(); OpenKatanaShaders.reset(); layerBuffers = null;
     edit = value; for(const im of images.values())im.close();images.clear(); canvas = document.getElementById('output');
+    stillCache.clear(); stillBytes = 0;
     canvas.width = edit.canvas.w; canvas.height = edit.canvas.h;
     filterBuffer = document.createElement('canvas'); filterBuffer.width = canvas.width; filterBuffer.height = canvas.height;
     [plateBuffer,maskBuffer,subjectBuffer,outlineBuffer]=Array.from({length:4},()=>buffer(canvas.width,canvas.height));
@@ -386,10 +522,16 @@ window.OpenKatana = (() => {
     for(const [id,clip] of Object.entries(edit.clips))if(clip.faces) {
       const response=await fetch('/project/'+clip.faces.split('/').map(encodeURIComponent).join('/'));
       if(!response.ok)throw Error('Could not load face track');
-      faceTracks.set(id,OpenKatanaFaces.prepare(await response.json(),clip));
+      const rows=await response.json();faceRows.set(id,rows);
+      faceTracks.set(id,OpenKatanaFaces.prepare(rows,clip));
+    }
+    for(const [id,clip] of Object.entries(edit.clips))for(const [name,path] of Object.entries(clip.tracks ?? {})) {
+      const response=await fetch('/project/'+path.split('/').map(encodeURIComponent).join('/'));
+      if(!response.ok)throw Error(`Could not load object track ${name} (${path})`);
+      objectTracks.set(id+'|'+name,OpenKatanaFaces.boxes(await response.json()));
     }
     if (edit.hooks) await loadHooks(edit.hooks);
-    if (edit.stickers || edit.assets) await OpenKatanaStickers.boot(edit, image, faceAt);
+    if (edit.stickers || edit.assets) await OpenKatanaStickers.boot(edit, image, faceAt, pinAt);
     for (const f of edit.fonts ?? []) {
       const url = '/project/' + f.url.split('/').map(encodeURIComponent).join('/');
       const face = new FontFace(f.family, `url(${JSON.stringify(url)})`,{weight:String(f.weight ?? 'normal'),style:f.style ?? 'normal'});
@@ -402,9 +544,84 @@ window.OpenKatana = (() => {
     const shot = edit.shots.find(s => s.f0 <= frame && frame < s.f1);
     if (!shot || shot.special) return null;
     const clip = edit.clips[shot.clip], track = faceTracks.get(shot.clip); if (!track) return null;
-    const pick = sample(shot, clip, frame), W = canvas.width, H = canvas.height, fps = edit.canvas.fps;
-    const matrix = cameraMatrix({...edit.cam,...clip.cam,...shot.cam}, shotEffects(shot), clip, W, H, (frame+.5)/fps-shot.f0/fps, (shot.f1-shot.f0)/fps, frame, shot.speed ?? 1, track[pick.index]);
+    const pick = sample(shot, clip, frame), W = canvas.width, H = canvas.height, fps = edit.canvas.fps, cam = {...edit.cam,...clip.cam,...shot.cam};
+    const matrix = cameraMatrix(cam, shotEffects(shot), clip, W, H, (frame+.5)/fps-shot.f0/fps, (shot.f1-shot.f0)/fps, frame, shot.speed ?? 1, track[pick.index],
+      followAt(shot.clip, cam.follow, pick.index));
     return OpenKatanaFaces.at(shot, track, pick.index, matrix);
+  }
+  // Studio's diagnostic overlays (never rendered): the face, each object track's box and the matte of the shot at a
+  // frame, in canvas pixels, through the shot's camera.
+  async function diagnostics(frame) {
+    const shot = edit.shots.find(s => s.f0 <= frame && frame < s.f1);
+    if (!shot || shot.special) return {face: null, tracks: [], matte: null};
+    const clip = edit.clips[shot.clip], tracks = [];
+    for (const name of Object.keys(clip.tracks ?? {})) {
+      const p = pinAt(name, [.5, .5], [0, 0], 'hold', frame), pick = sample(shot, clip, frame);
+      if (p) tracks.push({name, ...p, lost: !!objectTracks.get(shot.clip + '|' + name)?.[pick.index]?.lost});
+    }
+    let matte = null;
+    if (clip.mask_dir) {
+      const pick = sample(shot, clip, frame), W = canvas.width, H = canvas.height, fps = edit.canvas.fps, cam = {...edit.cam,...clip.cam,...shot.cam};
+      const M = cameraMatrix(cam, shotEffects(shot), clip, W, H, (frame+.5)/fps-shot.f0/fps, (shot.f1-shot.f0)/fps, frame, shot.speed ?? 1,
+        faceTracks.get(shot.clip)?.[pick.index], followAt(shot.clip, cam.follow, pick.index));
+      matte = buffer(W, H); const m = matte.getContext('2d'); m.setTransform(...M);
+      m.drawImage(await image({...clip, frames_dir: clip.mask_dir, pattern: '%05d.png'}, pick.index), 0, 0, clip.w, clip.h);
+    }
+    return {face: screenFace(faceAt(frame)), tracks, matte};
+  }
+  // Where a pinned item goes at a frame (clip `tracks`, text anchor "track", pinned stickers): the point track_at
+  // ([u, v] of the box) of the shot's clip's track, through the shot's camera, moved by o (box units, turned with the
+  // camera). Null when the frame is a special, the shot's clip has no such track, or the object is lost and
+  // lost is "hide". {x, y, w, h: the box on screen, a: the camera's roll}.
+  function pinAt(name, at=[.5,.5], o=[0,0], lost='hold', frame) {
+    const shot = edit.shots.find(s => s.f0 <= frame && frame < s.f1);
+    if (!shot || shot.special || (edit.specials ?? []).some(s => s.f0 <= frame && frame < s.f1)) return null;
+    const clip = edit.clips[shot.clip], track = objectTracks.get(shot.clip + '|' + name); if (!track) return null;
+    const pick = sample(shot, clip, frame), box = track[pick.index];
+    if (!box || (box.lost && lost === 'hide')) return null;
+    const W = canvas.width, H = canvas.height, fps = edit.canvas.fps, cam = {...edit.cam,...clip.cam,...shot.cam};
+    const M = cameraMatrix(cam, shotEffects(shot), clip, W, H, (frame+.5)/fps-shot.f0/fps, (shot.f1-shot.f0)/fps, frame, shot.speed ?? 1,
+      faceTracks.get(shot.clip)?.[pick.index], followAt(shot.clip, cam.follow, pick.index));
+    const px = box.cx + (at[0] - .5) * box.w, py = box.cy + (at[1] - .5) * box.h;
+    const s = Math.sqrt(Math.abs(M[0] * M[3] - M[1] * M[2])), a = Math.atan2(M[1], M[0]), w = box.w * s, h = box.h * s;
+    const dx = o[0] * w, dy = o[1] * h;
+    return {x: M[0]*px + M[2]*py + M[4] + dx*Math.cos(a) - dy*Math.sin(a), y: M[1]*px + M[3]*py + M[5] + dx*Math.sin(a) + dy*Math.cos(a), w, h, a};
+  }
+  const notePin = (kind, index, p) => { if (pinsDrawn && nestedTime === 0) pinsDrawn.push({[kind]: index, x: Math.round(p.x*10)/10, y: Math.round(p.y*10)/10}); };
+  function textPin(text, frame) {
+    return text.anchor === 'track' ? pinAt(text.track, text.track_at ?? [.5, 0], text.o ?? [0, -.15], text.lost, frame) : null;
+  }
+  // Render QA's text probe (qa.py text_checks): on frames every half second, and at each plain text item's middle frame,
+  // the pixels each plain global text item changes are compared with what was behind them. It only reads the canvas;
+  // what is drawn does not change. window.OPENKATANA_TEXT_PROBE = false turns it off.
+  let textProbe = null;
+  const LINEAR = Array.from({length: 256}, (_, i) => { const c = i / 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; });
+  const luminance = (d, k) => .2126 * LINEAR[d[k]] + .7152 * LINEAR[d[k + 1]] + .0722 * LINEAR[d[k + 2]];
+  const plainText = text => text.type !== 'hook' && text.type !== 'graffiti';
+  function probesFrame(frame) {
+    if (window.OPENKATANA_TEXT_PROBE === false || !edit.text?.length) return false;
+    const step = Math.max(1, Math.round(edit.canvas.fps / 2));
+    return edit.text.some(t => plainText(t) && t.f0 <= frame && frame < t.f1 && (frame % step === 0 || frame === Math.floor((t.f0 + t.f1 - 1) / 2)));
+  }
+  function measureText(index, before, after, W, H) {
+    const A = before.data, B = after.data, a = new Uint32Array(A.buffer), b = new Uint32Array(B.buffer);
+    let x0 = W, y0 = H, x1 = -1, y1 = -1, n = 0;
+    const ratios = [], lums = [];
+    for (let i = 0; i < b.length; i++) {
+      if (a[i] === b[i]) continue;
+      const k = i * 4;
+      if (Math.abs(A[k] - B[k]) + Math.abs(A[k + 1] - B[k + 1]) + Math.abs(A[k + 2] - B[k + 2]) < 24) continue;   // faint fringes and glows
+      const x = i % W, y = (i - x) / W;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      const lb = luminance(A, k), la = luminance(B, k);
+      if (n++ % Math.max(1, Math.floor(b.length / 200000)) === 0) { ratios.push((Math.max(la, lb) + .05) / (Math.min(la, lb) + .05)); lums.push(la); }
+    }
+    if (!n) return {i: index, pixels: 0};
+    const q = (v, p) => v[Math.min(v.length - 1, Math.floor(p * v.length))], r2 = v => Math.round(v * 100) / 100;
+    ratios.sort((u, v) => u - v); lums.sort((u, v) => u - v);
+    const backdrop = q(ratios, .9), inner = (q(lums, .95) + .05) / (q(lums, .05) + .05);
+    return {i: index, box: [x0, y0, x1 - x0 + 1, y1 - y0 + 1], pixels: n, contrast: r2(Math.max(backdrop, inner)),
+            backdrop_p50: r2(q(ratios, .5)), backdrop_p90: r2(backdrop), inner: r2(inner)};
   }
   // Global text belongs to the timeline, not a shot: on transition frames it is drawn once over the composite.
   function globalText(shot, fx, frame, face, W, H, special=false) {
@@ -419,7 +636,11 @@ window.OpenKatana = (() => {
         continue;
       }
       if(text.type==='graffiti') {graffiti(text,(frame+.5)/edit.canvas.fps-text.f0/edit.canvas.fps,(text.f1-text.f0)/edit.canvas.fps,index);continue;}
-      OpenKatanaText(ctx,text,(frame+.5)/edit.canvas.fps-text.f0/edit.canvas.fps,text.f1/edit.canvas.fps-text.f0/edit.canvas.fps,edit.canvas.fps,W,H,jitter(text,frame),face);
+      const pin = textPin(text, frame);
+      if (text.anchor === 'track') { if (!pin) continue; notePin('text', index, pin); }
+      const probing = textProbe && nestedTime === 0, before = probing ? ctx.getImageData(0, 0, W, H) : null;
+      OpenKatanaText(ctx,text,(frame+.5)/edit.canvas.fps-text.f0/edit.canvas.fps,text.f1/edit.canvas.fps-text.f0/edit.canvas.fps,edit.canvas.fps,W,H,jitter(text,frame),face,pin);
+      if (probing) textProbe.push(measureText(index, before, ctx.getImageData(0, 0, W, H), W, H));
     }
   }
   // Whole-frame inserts (audit F-NAT-004). Flat fills and collage panels follow observed reference output (a panel is
@@ -485,7 +706,7 @@ window.OpenKatana = (() => {
     }
     const allow = sp.allow ?? SPECIAL_ALLOW[sp.type], fx = owner ? shotEffects(owner) : {...edit.post};
     if (allow.includes('dust') && options(fx.dust)) OpenKatanaEffects.draw(ctx,'dust',fx.dust,{W,H,elapsed,duration,frame,boil,hash:noise,face:null,maskBuffer:null});
-    if (allow.includes('stickers') && fx.stickers !== false) OpenKatanaStickers.draw(ctx, frame, fps, W, H);
+    if (allow.includes('stickers') && fx.stickers !== false) OpenKatanaStickers.draw(ctx, frame, fps, W, H, notePin);
     if (allow.includes('border') && options(fx.border)) OpenKatanaDecor.draw(ctx, 'border', fx.border, {W, H, elapsed, duration, frame, face:null, fps});
     if (!inTransition && allow.includes('text') && owner) globalText(owner, fx, frame, null, W, H, true);
     return {sample:{index:-1, i0:-1, i1:-1, weight:0, speed:0, special:sp.type}, face:null, fx};
@@ -500,32 +721,47 @@ window.OpenKatana = (() => {
     }
     return null;
   }
+  // draw(frame) draws the frame on the output canvas and returns what render reports except the picture: Studio's
+  // preview shows the canvas and skips the PNG encode (about 60 ms a frame at 1080x1920). render(frame) adds the PNG.
   async function render(frame) {
+    const r = await draw(frame);
+    return {png:canvas.toDataURL('image/png').split(',')[1], ...r};
+  }
+  async function draw(frame) {
     if (!Number.isInteger(frame) || frame < 0 || frame >= edit.canvas.frames) throw Error('Frame out of range');
+    textProbe = probesFrame(frame) ? [] : null; pinsDrawn = [];
+    try {
+      const r = await drawFrame(frame);
+      return {...r, ...(textProbe?.length ? {text: textProbe} : {}), ...(pinsDrawn.length ? {pins: pinsDrawn} : {})};
+    } finally { textProbe = null; pinsDrawn = null; }
+  }
+  async function drawFrame(frame) {
     if (edit.hooks) Math.random = seededRandom(frame*2654435761 + 97);
     timeCache.clear();
     const insert = (edit.specials ?? []).find(s => s.f0 <= frame && frame < s.f1);
     if (insert) {   // top-level specials override whatever shot is beneath them
       const r = await renderSpecial(insert, insert, frame, false, edit.shots.find(s => s.f0 <= frame && frame < s.f1));
       if (edit.overlays) await drawOverlays(frame);
-      return {png:canvas.toDataURL('image/png').split(',')[1], sample:r.sample};
+      return {sample:r.sample};
     }
     const t = edit.shots.some(s => s.transition) ? transitionAt(frame) : null;
     if (!t) {
       const r = await renderShot(edit.shots.find(s => s.f0 <= frame && frame < s.f1), frame, false);
       if (edit.overlays) await drawOverlays(frame);
-      return {png:canvas.toDataURL('image/png').split(',')[1], sample:r.sample, face:screenFace(r.face)};
+      return {sample:r.sample, face:screenFace(r.face)};
     }
     // A plays past its out-point and B pre-rolls before its in-point; both run their full pipelines.
     const shotA = edit.shots[t.i - 1], shotB = edit.shots[t.i], W = canvas.width, H = canvas.height, cut = shotB.f0;
     const ra = await renderShot(shotA, frame, true); bufA.getContext('2d').drawImage(canvas, 0, 0);
     const rb = await renderShot(shotB, frame, true); bufB.getContext('2d').drawImage(canvas, 0, 0);
     const n = t.w1 - t.w0, p = (frame - t.w0 + .5) / n;
-    OpenKatanaTransitions.draw(ctx, t.spec, bufA, bufB, p, {W, H, fps:edit.canvas.fps, frame, cut, w0:t.w0, w1:t.w1, n, split:(cut - t.w0) / n, noise});
+    const info = {W, H, fps:edit.canvas.fps, frame, cut, w0:t.w0, w1:t.w1, n, split:(cut - t.w0) / n, noise};
+    if (t.spec.type === 'shader') await OpenKatanaShaders.transition(ctx, t.spec, bufA, bufB, p, info);   // a shader plugin
+    else OpenKatanaTransitions.draw(ctx, t.spec, bufA, bufB, p, info);
     const owner = frame < cut ? [shotA, ra] : [shotB, rb];
     globalText(owner[0], owner[1].fx, frame, owner[1].face, W, H);
     if (edit.overlays) await drawOverlays(frame);
-    return {png:canvas.toDataURL('image/png').split(',')[1], sample:owner[1].sample, transition:{type:t.spec.type, p}, face:screenFace(owner[1].face)};
+    return {sample:owner[1].sample, transition:{type:t.spec.type, p}, face:screenFace(owner[1].face)};
   }
   // A time effect's view of its shot at another frame f (rounded, clamped to the edit): the shot rendered into a canvas
   // of its own, while the frame being drawn (canvas, plate and mask buffers, hooks' Math.random) is kept. The nested
@@ -534,9 +770,20 @@ window.OpenKatana = (() => {
   // before the cutoff run inside it (posterize time then echo gives posterized echoes); each nested level passes a
   // strictly smaller cutoff, and past TIME_DEPTH levels time effects are skipped to bound the cost. Results are cached
   // for the frame being rendered; effects must not draw into them.
+  // A nested render with no time effect before its cutoff (a "leaf": the plate and the effects before the time effect)
+  // is a function of (shot, frame, cutoff, transition) alone, whatever frame asked for it, so leaves are also kept
+  // across frames in stillCache, least recently used first out, within STILL_BYTES of pixels. Consecutive frames of an
+  // echo, frame blend or posterize time then reuse each other's nested renders instead of drawing them again. A timeline
+  // with hook scripts is not cached across frames: a hook may keep state between calls, so skipping a call could change
+  // what it draws. An
+  // evicted canvas is only dropped from the cache, never cleared: the frame being drawn may still hold it (an echo of 16
+  // at 4K asks for more frames than the cache keeps). window.OPENKATANA_NO_FRAME_CACHE = true turns the cache off and
+  // window.OPENKATANA_FRAME_CACHE_BYTES sets its size (tests use both).
   let nestedTime = 0;
   const TIME_DEPTH = 3;
   const timeCache = new Map();
+  const stillCache = new Map(), STILL_BYTES = 192 * 1024 * 1024;
+  let stillBytes = 0;
   // whether the shot at frame f shows a real source frame: false where its source index would be held at the clip's
   // first or last frame (before the source starts or after it ends, no loop), true for looping shots and specials
   function shotHasFrame(shot, f) {
@@ -551,15 +798,24 @@ window.OpenKatana = (() => {
   }
   async function shotAt(shot, f, inTransition, cutoff) {
     f = Math.max(0, Math.min(edit.canvas.frames - 1, Math.round(f)));
-    const key = `${edit.shots.indexOf(shot)}|${f}|${cutoff}|${inTransition ? 1 : 0}|${nestedTime + 1 >= TIME_DEPTH ? 1 : 0}`;
+    const base = `${edit.shots.indexOf(shot)}|${f}|${cutoff}|${inTransition ? 1 : 0}`, key = `${base}|${nestedTime + 1 >= TIME_DEPTH ? 1 : 0}`;
     if (timeCache.has(key)) return timeCache.get(key);
+    const still = stillCache.get(base);
+    if (still) { stillCache.delete(base); stillCache.set(base, still); return still; }
     const kept = [canvas, plateBuffer, maskBuffer], keep = kept.map(c => {const b = buffer(c.width, c.height); b.getContext('2d').drawImage(c, 0, 0); return b;});
     const random = Math.random;
     if (edit.hooks) Math.random = seededRandom(f*2654435761 + 97);
     nestedTime++;
     try {
-      await renderShot(shot, f, inTransition, cutoff);
+      const drawn = await renderShot(shot, f, inTransition, cutoff);
       const out = buffer(canvas.width, canvas.height); out.getContext('2d').drawImage(canvas, 0, 0);
+      const bytes = out.width * out.height * 4;
+      const limit = window.OPENKATANA_FRAME_CACHE_BYTES ?? STILL_BYTES;
+      if (!drawn.time && !edit.hooks && !window.OPENKATANA_NO_FRAME_CACHE && bytes <= limit) {
+        while (stillBytes + bytes > limit) { const [k, c] = stillCache.entries().next().value; stillCache.delete(k); stillBytes -= c.width * c.height * 4; }
+        stillCache.set(base, out); stillBytes += bytes;
+        return out;
+      }
       if (timeCache.size >= 48) timeCache.delete(timeCache.keys().next().value);
       timeCache.set(key, out);
       return out;
@@ -579,7 +835,8 @@ window.OpenKatana = (() => {
     const duration = shot.f1/edit.canvas.fps-shot.f0/edit.canvas.fps;
     ctx.resetTransform(); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = shot.bg ?? edit.canvas.bg ?? '#ffffff'; ctx.fillRect(0, 0, W, H);
-    const matrix=cameraMatrix(cam,fx,clip,W,H,elapsed,duration,frame,shot.speed ?? 1,faceTracks.get(shot.clip)?.[pick.index]);
+    const followPoint=followAt(shot.clip,cam.follow,pick.index);
+    const matrix=cameraMatrix(cam,fx,clip,W,H,elapsed,duration,frame,shot.speed ?? 1,faceTracks.get(shot.clip)?.[pick.index],followPoint);
     const face=OpenKatanaFaces.at(shot,faceTracks.get(shot.clip),pick.index,matrix);
     const graffiti=(text,t,d,index,absolute=(frame+.5)/edit.canvas.fps)=>OpenKatanaGraffiti.draw(ctx,text,{W,H,elapsed:t,duration:d,fps:edit.canvas.fps,absolute,index,shotIndex:edit.shots.indexOf(shot),frame,boil:edit.canvas.boil ?? 2,face},noise);
     ctx.save();
@@ -590,7 +847,7 @@ window.OpenKatana = (() => {
       const n = 9;
       for (let i = 0; i < n; i++) {
         const dt = (i/(n-1)-.5)*shutter;
-        samples.push(cameraMatrix(cam,fx,clip,W,H,elapsed+dt/edit.canvas.fps,duration,frame+dt,shot.speed ?? 1,faceTracks.get(shot.clip)?.[pick.index]));
+        samples.push(cameraMatrix(cam,fx,clip,W,H,elapsed+dt/edit.canvas.fps,duration,frame+dt,shot.speed ?? 1,faceTracks.get(shot.clip)?.[pick.index],followPoint));
       }
       const spread = Math.max(...samples.map(m => Math.hypot(m[0]-samples[0][0], m[1]-samples[0][1])*Math.max(clip.w,clip.h) + Math.hypot(m[4]-samples[0][4], m[5]-samples[0][5])));
       if (spread < .25) samples.length = 0;
@@ -628,11 +885,14 @@ window.OpenKatana = (() => {
     if(lk&&lk.type==='studio')OpenKatanaStudio.apply(ctx,lk,{W,H,frame,elapsed,duration,fps:edit.canvas.fps,hash:noise,mask:mask?maskBuffer:null});
     else OpenKatanaEffects.look(ctx,lk,frame,noise);
     if(clip.mask_dir){const pc=plateBuffer.getContext('2d');pc.globalCompositeOperation='copy';pc.drawImage(canvas,0,0);}
-    for (const [index, item] of composition(shot,fx).entries()) {
+    let time = false;   // whether a time effect comes before the cutoff (drawn or, past TIME_DEPTH, skipped)
+    for (let [index, item] of composition(shot,fx).entries()) {
+      item = bound(item, frame);   // audio-reactive parameters take this frame's value
       if(index>=cutoff)break;   // a time effect's nested render: only what comes before the effect
       if(OpenKatanaEffects.draw(ctx,item.type==='burst-letters'?'burst':item.type,item.params,{W,H,elapsed,duration,frame,boil:edit.canvas.boil??2,hash:noise,face,maskBuffer:mask?maskBuffer:null,lettersOnly:item.type==='burst-letters'}))continue;
       const pack=OpenKatanaLocal.pack(item.type);
       if(pack){   // effect packs (web/fx_*.js); nested renders past TIME_DEPTH levels skip time effects
+        if(pack.time)time=true;
         if(pack.time&&nestedTime>=TIME_DEPTH)continue;
         ctx.save();ctx.resetTransform();
         await pack.draw(ctx,item.params===true?{}:item.params,{W,H,elapsed,duration,frame,frames:edit.canvas.frames,fps:edit.canvas.fps,shot,clip,
@@ -645,7 +905,7 @@ window.OpenKatana = (() => {
         continue;
       }
       if(OpenKatanaLocal.draw(ctx,item.type,item.params,{W,H,elapsed,duration,frame,fps:edit.canvas.fps}))continue;
-      if(item.type==='stickers'){OpenKatanaStickers.draw(ctx,frame,edit.canvas.fps,W,H);continue;}
+      if(item.type==='stickers'){OpenKatanaStickers.draw(ctx,frame,edit.canvas.fps,W,H,notePin);continue;}
       if(OpenKatanaDecor.draw(ctx,item.type,item.params,{W,H,elapsed,duration,frame,face,matrix,fps:edit.canvas.fps}))continue;
       if(item.type==='graffiti') {
         graffiti({mode:'write',...item.params},elapsed-(item.params.at ?? 0),item.params.d ?? duration,99+edit.shots.indexOf(shot));
@@ -663,8 +923,9 @@ window.OpenKatana = (() => {
         continue;
       }
       if(item.type==='text') {
-        const at=item.params.at ?? 0;
-        OpenKatanaText(ctx,item.params,elapsed-at,item.params.d ?? duration,edit.canvas.fps,W,H,jitter(item.params,frame),face);
+        const at=item.params.at ?? 0,pin=textPin(item.params,frame);
+        if(item.params.anchor==='track'){if(!pin)continue;notePin('layer',edit.shots.indexOf(shot)+':'+index,pin);}
+        OpenKatanaText(ctx,item.params,elapsed-at,item.params.d ?? duration,edit.canvas.fps,W,H,jitter(item.params,frame),face,pin);
         continue;
       }
       if (item.type !== 'global-text') {
@@ -673,7 +934,7 @@ window.OpenKatana = (() => {
       }
       if (!inTransition) globalText(shot, fx, frame, face, W, H);
     }
-    return {sample:pick, face, fx};
+    return {sample:pick, face, fx, time};
   }
-  return {boot,render};
+  return {boot,render,draw,diagnostics};
 })();

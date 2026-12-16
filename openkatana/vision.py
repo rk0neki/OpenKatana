@@ -394,9 +394,10 @@ def interpolate(timeline,clip_id,out,multiplier=2):
     mask_files=[local_path(root,clip['mask_dir'])/f'{i:05d}.png' for i in range(clip['n'])] if clip.get('mask_dir') else None
     if mask_files and not all(f.is_file() for f in mask_files):raise ContractError('Clip mask_dir is incomplete; cannot carry the matte through interpolation')
     rows=None
+    from .faces import read_track
     if clip.get('faces'):
-        from .faces import read_track
         rows=read_track(root,clip)
+    object_rows={name:read_track(root,clip,path) for name,path in (clip.get('tracks') or {}).items()}
     out.mkdir(parents=True,exist_ok=False);index=0
     if mask_files:(out/'mask').mkdir()
     def load(f):return np.array(Image.open(f).convert('RGB'))
@@ -416,14 +417,21 @@ def interpolate(timeline,clip_id,out,multiplier=2):
     result={**clip,'frames_dir':relative,'n':index,'fps':clip['fps']*multiplier,'pattern':'%05d.png'}
     carried={}
     if mask_files:result['mask_dir']=relative+'/mask';carried['mask_dir']='warped with the interpolation flow'
-    if rows is not None:
+    def retrack(rows):
         track=[]
         for j in range(index):
             k,i=divmod(j,multiplier);u=0 if (k in cuts or k>=len(rows)-1) else i/multiplier
             e=_lerp_face(rows[min(k,len(rows)-1)],rows[min(k+1,len(rows)-1)],u)
             if e is not None:e['f']=j
             track.append(e)
-        write_json(out/'faces.json',track);result['faces']=relative+'/faces.json';carried['faces']='re-derived by linear interpolation of the supplied track'
+        return track
+    if rows is not None:
+        write_json(out/'faces.json',retrack(rows));result['faces']=relative+'/faces.json';carried['faces']='re-derived by linear interpolation of the supplied track'
+    if object_rows:
+        (out/'tracks').mkdir()
+        for name,obj in object_rows.items():write_json(out/'tracks'/f'{name}.json',retrack(obj))
+        result['tracks']={name:f'{relative}/tracks/{name}.json' for name in object_rows}
+        carried['tracks']='each object track re-derived by linear interpolation'
     write_json(out/'interpolation.json',{'method':'DIS optical flow; intermediate flows from both directions; forward-backward visibility weighting; closer frame chosen where warps disagree','multiplier':multiplier,'clip':result,'carried':carried,'cut_pairs':cuts,
         'source_hashes':{f.name:digest(f) for f in files},'quality_review':'pending'})
     return result
@@ -485,8 +493,8 @@ def retime(timeline,clip_id,out,start,seconds,output_frames,fps=None,take_start=
     after the take start) for motion on every frame."""
     relative=output_path(timeline,out)
     clip,files=clip_at(timeline,clip_id)
-    if clip.get('mask_dir') or clip.get('faces'):
-        raise ContractError('retime does not carry mattes or face tracks; retime the plain clip and analyse the plate')
+    if clip.get('mask_dir') or clip.get('faces') or clip.get('tracks'):
+        raise ContractError('retime does not carry mattes, face tracks or object tracks; retime the plain clip and analyse the plate')
     edit=json.loads(timeline.read_text(encoding='utf-8'))
     src_fps=float(clip['fps']);fps=float(fps if fps is not None else edit['canvas']['fps'])
     number(fps,'fps',1,240);number(output_frames,'output_frames',2,7200,integer=True)

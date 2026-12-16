@@ -3,10 +3,12 @@ import hashlib
 import json
 import shutil
 import uuid
+from contextlib import contextmanager
 from datetime import datetime,timezone
 from pathlib import Path
 from .contracts import ContractError,local_path,validate
-from .render import digest,write_json,prepare,probe
+from .locks import exclusive,lock_file
+from .render import digest,read_json,write_json,prepare,probe
 
 RECIPES={
     'Pulse':{'cam':{'push':{'v':.12}},'in':{'type':'flash','d':.1,'amt':.5}},
@@ -23,16 +25,29 @@ def create(root,name='Untitled'):
     return state(root)
 
 def state(root):
-    value=json.loads((root/'project.json').read_text(encoding='utf-8'))
+    value=read_json(root/'project.json')
     if (root/'timeline.json').is_file():
-        value['timeline']=json.loads((root/'timeline.json').read_text(encoding='utf-8'));value['revision']=fingerprint(value['timeline'])
+        value['timeline']=read_json(root/'timeline.json');value['revision']=fingerprint(value['timeline'])
     else:value.update(timeline=None,revision=None)
     value['recipes']=list(RECIPES);return value
 
-def register(root,path,label=None,rights='review_pending'):
+@contextmanager
+def update(root):
+    """Read-modify-write project.json under a cross-process lock: Studio, the CLI, MCP and job workers each run in
+    their own process, and an unlocked read-modify-write loses the other writer's change. Yields the stored data
+    (without the computed timeline/revision/recipes) and writes it back when the block ends without an error."""
+    with exclusive(lock_file(root,'project.json'),'Another program is updating this project; retry in a moment'):
+        data=read_json(root/'project.json')
+        yield data
+        write_json(root/'project.json',data)
+
+def register(root,path,label=None,rights='review_pending',extra=None,origin=None):
+    """Prepare an imported file and add it to project.json in one step. `extra` adds fields to the asset (licence,
+    provenance); `origin` is written as comfy-origin.json into the asset's plate folder before the asset is added, so a
+    generated clip is never listed without the record that marks it as generated."""
     path=path.resolve();root=root.resolve()
     if not path.is_relative_to(root):raise ContractError('Import media into the project first')
-    data=state(root);asset={'id':uuid.uuid4().hex[:12],'name':label or path.name,'path':path.relative_to(root).as_posix(),'sha256':digest(path),'rights':rights}
+    asset={'id':uuid.uuid4().hex[:12],'name':label or path.name,'path':path.relative_to(root).as_posix(),'sha256':digest(path),'rights':rights}
     ext=path.suffix.lower()
     if ext in ('.png','.jpg','.jpeg','.webp'):
         from PIL import Image,ImageOps
@@ -47,23 +62,19 @@ def register(root,path,label=None,rights='review_pending'):
         asset.update(kind='audio',duration=float(info['format']['duration']))
     elif ext in ('.ttf','.otf','.woff','.woff2'):asset['kind']='font'
     else:raise ContractError('Unsupported media format')
-    data['assets'].append(asset)
-    for k in ('timeline','revision','recipes'):data.pop(k,None)
-    write_json(root/'project.json',data);return asset
+    asset.update(extra or {})
+    if origin is not None and 'clip' in asset:write_json(root/asset['clip']['frames_dir']/'comfy-origin.json',origin)
+    with update(root) as data:data['assets'].append(asset)
+    return asset
 
-def import_asset(root,source,rights='review_pending'):
+def import_asset(root,source,rights='review_pending',extra=None,origin=None):
     folder=root/'media';folder.mkdir(exist_ok=True)
     name=uuid.uuid4().hex[:12]+source.suffix.lower();target=folder/name
     shutil.copyfile(source,target)
     from .bundled_fonts import copy_license
     lic=copy_license(source,target)
-    asset=register(root,target,source.name,rights)
-    if lic:
-        # A bundled OFL font keeps its licence and copyright notice beside the project copy.
-        data=state(root);row=next(a for a in data['assets'] if a['id']==asset['id']);row['license']=lic
-        for k in ('timeline','revision','recipes'):data.pop(k,None)
-        write_json(root/'project.json',data);asset['license']=lic
-    return asset
+    # A bundled OFL font keeps its licence and copyright notice beside the project copy.
+    return register(root,target,source.name,rights,{**(extra or {}),**({'license':lic} if lic else {})},origin)
 
 def plan(root,asset_ids,recipe='Drift',seconds=3,width=1280,height=720,fps=30,caption=''):
     from .contracts import number
@@ -79,22 +90,24 @@ def plan(root,asset_ids,recipe='Drift',seconds=3,width=1280,height=720,fps=30,ca
     if caption:edit['text']=[{'type':'graffiti','word':caption,'f0':0,'f1':min(offset,round(seconds*fps)),'region':'bottom','mode':'write'}]
     validate(edit,root);return {'timeline':edit,'decisions':['Source order follows your selection.','Video shots are limited to available footage.','Original OpenKatana recipe: '+recipe],'needs_review':True}
 
-def save(root,edit,revision):
-    validate(edit,root);lock=root/'timeline.json.lock';acquired=False
-    try:
-        with lock.open('x',encoding='utf-8'):
-            acquired=True;data=state(root)
-            if data['revision']!=revision:raise ContractError('Project changed since it was opened. Reload before saving')
-            if data['timeline'] is not None:write_json(root/'history'/(data['revision']+'.json'),data['timeline'])
-            write_json(root/'timeline.json',edit)
-    except FileExistsError as e:raise ContractError('Timeline save is already in progress; inspect a stale lock before retrying') from e
-    finally:
-        if acquired:lock.unlink(missing_ok=True)
+def save(root,edit,revision,also=()):
+    """Save a new timeline revision if the saved one is still `revision`. `also`: (path, value) JSON files written
+    right after timeline.json under the same lock (a storyboard that describes this revision)."""
+    validate(edit,root)
+    # Another writer is waited for briefly; a writer that crashed released its operating-system lock when it exited.
+    with exclusive(lock_file(root,'timeline.json'),'Timeline save is already in progress in another program; retry in a moment',
+                   legacy=root/'timeline.json.lock'):
+        data=state(root)
+        if data['revision']!=revision:raise ContractError('Project changed since it was opened. Reload before saving')
+        if data['timeline'] is not None:write_json(root/'history'/(data['revision']+'.json'),data['timeline'])
+        write_json(root/'timeline.json',edit)
+        for path,value in also:write_json(path,value)
     return {'revision':fingerprint(edit)}
 
 def review(root,job_dir,decision,notes=''):
     if decision not in ('approved','changes_requested'):raise ContractError('Unknown review decision')
-    job=json.loads((job_dir/'job.json').read_text(encoding='utf-8'));receipt_path=job_dir/'render'/'receipt.json'
+    from .jobs import status   # the same completion rule get_render and Studio show (a passing receipt)
+    job=status(root,json.loads((job_dir/'job.json').read_text(encoding='utf-8'))['id']);receipt_path=job_dir/'render'/'receipt.json'
     if job.get('state')!='succeeded' or not receipt_path.is_file():raise ContractError('Review requires a completed render')
     receipt=json.loads(receipt_path.read_text(encoding='utf-8'));data=state(root)
     if digest(local_path(root,job['video']))!=receipt['sha256']:raise ContractError('Rendered video changed after verification')
@@ -102,6 +115,5 @@ def review(root,job_dir,decision,notes=''):
     for rel,sha in json.loads((job_dir/'render'/'input-manifest.json').read_text(encoding='utf-8')).items():
         if digest(local_path(root,rel))!=sha:raise ContractError('An input changed after rendering')
     result={'at':stamp(),'decision':decision,'notes':notes,'timeline_revision':data['revision'],'video_sha256':receipt['sha256'],'job_id':job['id']}
-    data['reviews'].append(result)
-    for k in ('timeline','revision','recipes'):data.pop(k,None)
-    write_json(root/'project.json',data);return result
+    with update(root) as stored:stored['reviews'].append(result)
+    return result

@@ -34,9 +34,10 @@ retag HDR or report unrotated dimensions for an auto-rotated source.
 | Fonts | Array of `{family,url,weight?,style?}` pointing to local font files |
 | Text | `font`, `caption`, `word`, or `graffiti` events; see below |
 | Faces | Clip `faces` JSON, optional `faces_size`; shot `face.box` or `face:false` |
+| Object tracks | Clip `tracks`: `{name: "tracks/name.json"}`, up to 16, for text and stickers pinned to an object (see Track anchors) |
 | Mattes | Clip `mask_dir`: same-count, same-size alpha PNG frames |
 | Audio | `{src,mode:"copy"}`, `{mode:"mix",tracks:[...]}` (see expansion), or omit for silence |
-| Overlays | `overlays`: clip plates and adjustment layers stacked over the finished frame; see Overlays below |
+| Overlays | `overlays`: clip plates, nested timelines (comps) and adjustment layers stacked over the finished frame, with transforms, masks and track mattes; see Overlays below |
 
 Canonical colors are six-digit hex (`rgba(r,g,b,a)` where a field allows
 transparency: tint, text fills); the native forms below are converted first. Text `pos` is a normalized two-coordinate array; font
@@ -58,8 +59,9 @@ whole frame while returning toward its in-point; this is measured reference beha
 ## Native syntax
 
 `validate`/`render` first rewrite these authoring forms into the canonical contract
-(`openkatana/native.py`); the saved timeline keeps what you wrote, and Studio edits
-the canonical form.
+(`openkatana/native.py`); the saved timeline keeps what you wrote. Studio previews the
+canonical form, but its controls and JSON box edit and save the timeline as written, so
+these forms and shot notes survive a Studio save.
 
 | Form | Meaning |
 |---|---|
@@ -139,6 +141,19 @@ Bars already present inside source pictures remain picture content.
 "cam": {"z":1.15,"cover":true,"shake":{"hits":[0,0.4],"amp":[10,8],"d":0.2}}
 ```
 
+### Keyframed camera moves
+
+`cam.keys` animates the camera through a shot. It takes `x` and `y` (moves the picture by that fraction of the frame's
+width or height; 0), `z` (zoom multiplier; 1) and `roll_deg` (degrees; 0). Each is a value or keyframes
+`[[seconds, value], ...]` from the shot start, with the effect eases on a key: `[seconds, value, "inout3"]`, `"ease"`,
+`"hold"` or a cubic-bezier `[x1, y1, x2, y2]`. Keyframes hold before the first key and after the last. Values are read
+at the middle of each output frame. The move applies after the base framing and before zoom, push, punch and the
+other effects. Add `cover: true` so a move never shows the plate's edges.
+
+```json
+"cam": {"cover": true, "keys": {"z": [[0, 1], [2, 1.3, "ease"]], "x": [[0, 0], [2, -0.1, "inout3"]], "roll_deg": [[1, 0], [2, 3]]}}
+```
+
 ### Face-locked cameras
 
 Select `cam.type:"facelock"` or `cam.lock:true`. Put its options directly in `cam`;
@@ -168,6 +183,36 @@ ordinary camera. A manual shot box alone cannot satisfy the track requirement.
 
 ```json
 "cam": {"type":"facelock","ld":0.2,"ly":0.42,"handheld":{"amp":2,"rot":0.001}}
+```
+
+### Follow camera and object tracks
+
+`cam.follow` pans the picture to keep the clip track's subject at a point in the frame, without zooming:
+`true` or `{lx (.5), ly (.5), smooth (.5 s), deadband (.02)}`.
+
+- The subject is the centre of the track's box at the shot's source frame, so speed ramps and loops follow it.
+- That centre is Gaussian-smoothed over `smooth` seconds.
+- The camera then holds still while the subject stays within `deadband` (a fraction of the source frame) of it.
+- Lost frames hold the nearest tracked position.
+- The picture always covers the frame. Near the source's edges the subject moves off (lx, ly) rather than showing the
+  border.
+- It needs a clip `faces` track with at least one box. A face track works, and so does an object track from
+  `track_object`.
+- It cannot be combined with face lock. Other camera moves (shake, handheld, punch) apply on top.
+
+`track_object` writes an object track in the face-track format (`tracks/<name>.json`, one entry per source frame).
+There are two ways to use it:
+- **As the clip's `faces` track.** Face-anchored text and decor, the face-locked camera and the follow camera then
+  follow the object. A clip has one `faces` track.
+- **Named in the clip's `tracks`.** Text and stickers can be pinned to it (see Track anchors). A clip can list up to 16
+  tracks, so several objects can each carry their own label while the face or one object drives the camera.
+
+`auto_reframe` proposes the timeline at another size,
+with a follow camera on every tracked shot. It reports how much of the subject box stays in the picture, and it does
+not save.
+
+```json
+"cam": {"follow": {"ly": 0.45, "smooth": 0.6, "deadband": 0.03}}
 ```
 
 ## Transitions and compositing
@@ -250,6 +295,7 @@ Unknown parameters and choices are rejected.
 | `wipe` | 0.5 | `shape` linear, circle, diamond, box, star, clock, barn, strips; `dir` rtl/ltr/ttb/btt (linear), `feather` 0.02, `ease`, `mode` open/close, `center`, `count` 7, `stagger` 0.5 (strips) |
 | `zoom` | 0.4 | `mode` through/punch, `out_scale` 3, `in_scale` 0.55, `center`, `split` 0.55, `shutter` 0.5 |
 | `datamosh` | 0.5 | `block` 16, `drift` 0.08, `split` 0, `seed` — an approximation: blocks of A drift and refresh to B; there are no codec motion vectors |
+| `shader` | 0.5 | `src` (a transition `.shader.json` plugin) and the plugin's own params: a project's GLSL shader gets both shots and the progress (docs/SHADERS.md) |
 
 Eases: linear, inQuad, outQuad, inOutQuad, inCubic, outCubic, inOutCubic, inExpo,
 outExpo, inOutExpo, inOutSine. `get_capabilities` returns this vocabulary as
@@ -327,10 +373,22 @@ Top-level `assets` and `stickers` provide placement, pop-in, shadow and die-cut 
 `assets.stickers` may also be `{"dir", "n", "pattern", "start"}`. A cut-out is the clip's subject at time `t` (or
 source frame `f`) through its matte (`mask_dir`, from `analyze_clip masks`) with a border. Events: `kind` graphic |
 cutout, `n` (1..24), `mode` hold (all at `t0`) | burst (one every `step` seconds; default a 1/16 note on the `beat`
-grid, else 0.1 s), `ids` (1-based picks), `size` [min, max] px, `slots` (else positions are chosen away from the
-frame centre, the `avoid` boxes and each other), `avoid` [[x0, y0, x1, y1]], `rot` (radians, random range), `shadow`
-(hard offset shadow), `seed`. They draw in the over phase (order 50); `fx.stickers: false` hides them on a shot and
+grid, else 0.1 s), `ids` (1-based picks), `size` [min, max] px, `sizes` (px, one per sticker, instead of a size drawn
+from `size`), `slots` (else positions are chosen away from the frame centre, the `avoid` boxes and each other), `avoid`
+[[x0, y0, x1, y1]], `rot` (radians, random range), `angles` (radians, one per sticker, instead of an angle drawn from
+`rot`), `shadow` (hard offset shadow), `seed`. `sizes` and `angles` stand alone. The random values they replace are
+still drawn, so adding them changes nothing else in the event. Studio writes `slots`, `ids`, `sizes` and `angles` when
+a sticker is moved, scaled or turned on the preview (see STUDIO). They draw in the over phase (order 50); `fx.stickers: false` hides them on a shot and
 specials show them when their allow list contains `stickers` (white, colour, collage).
+
+A sticker event with `track` (a name in a clip's `tracks`) is pinned to that object instead of being placed on the
+frame:
+- **Position.** `track_at` (default `[0.5, 0.5]`, the box centre) is the point. `slots` become offsets from it in box
+  widths and heights (−10 to 10). Without slots, one sticker sits on the point, and several are spread evenly on a
+  ring 0.6 boxes out.
+- **Size.** `size_box` makes the sticker a fraction of the box's height on screen; otherwise `size` (px) applies.
+- **Rotation and loss.** Stickers turn with the camera's roll. `lost: "hide"` drops them where the object was lost.
+- **Visibility.** Pinned stickers show only on shots of a clip with that track. `avoid` does not apply to them.
 
 ## Authoring aliases
 
@@ -342,8 +400,9 @@ specials show them when their allow list contains `stickers` (white, colour, col
 - Text `sfx`: a sound-effect cue at the event start (an OpenKatana synthesised sound, see `list_sfx`).
 - Top-level `sfx` `{"cues": [...]}`: cues added to `audio.cues`; `auto` / `hits` true is rejected (no automatic
   placement).
-- Top-level `audio_tracks` `[{asset_id | src, start, duration, at, speed, gain_db, fade_in, fade_out}]` becomes
+- Top-level `audio_tracks` `[{asset_id | src, start, duration, at, speed, gain_db, fade_in, fade_out, pan, role, eq, highpass, lowpass, compressor, denoise, deess}]` becomes
   `audio: {"mode": "mix", "tracks": [...]}` (`gain_db` -> `volume`); `[]` is silence; not together with `audio`.
+  Effect buses and sends need the `audio` form.
 - `custom_text_types` declares hook text types (needs `hooks.src`, see Project hooks).
 
 ## Decorative and face graphics
@@ -435,6 +494,10 @@ The effects below work as shot `fx`, timeline `post` entries or shot `layers`
 | `local_grid` | `anchor` ([.5, .5]), `width` (100 px at 1080), `height` (= width), `border` (3 px at 1080), `feather` (0 px), `invert` (false), `color` (white), `blend`, `opacity`, `at`; `anchor`, `width`, `height`, `border`, `feather` and `opacity` take keyframes | Grid. Lines `border` px wide every `width` x `height` px, with one crossing at `anchor`. `feather` softens them; `invert` fills the cells instead |
 | `local_radio_waves` | `producer` ([.5, .5]), `frequency` (1 wave/s), `expansion` (200 px/s at 1080), `lifespan` (3 s), `shape` (circle / square / polygon), `sides` (5, polygon), `stroke_color` (white), `start_width` (5 px at 1080), `end_width` (5), `fade_in` (0 s), `fade_out` (1 s), `blend`, `opacity`, `at`; `producer` and `opacity` take keyframes | Radio Waves. Waves are born at `producer` `frequency` times a second from `at`. Each keeps the place it was born at, grows `expansion` px a second and lives `lifespan` seconds. The stroke tapers from start_width to end_width, fades in over `fade_in` and out over the last `fade_out` seconds. A polygon has a vertex up |
 | `local_lightning` | `origin` ([.3, .2]), `direction` ([.7, .8]), `lightning_type` (strike / breaking / bouncy / omni / anywhere), `conductivity` (0), `core_radius` (3 px at 1080), `core_color` (white), `glow_radius` (50 px at 1080), `glow_opacity` (.5), `glow_color` (#4a6cff), `forking` (.25, 0..1), `decay` (.3, 0..1), `turbulence` (1, 0..10), `seed` (1), `flicker` (0: off; re-seed every n frames), `blend`, `opacity`, `at`; `origin`, `direction`, `conductivity`, `core_radius`, `glow_radius`, `glow_opacity` and `opacity` take keyframes | Advanced Lightning, a fractal (midpoint-displacement) bolt from `origin` toward `direction`. strike runs from origin to the point. breaking fans three bolts toward it. bouncy has wide swinging bends. omni sends bolts all round the origin, as long as origin-direction. anywhere strikes a point that wanders as conductivity changes. Keyframe `conductivity` to make the path crawl smoothly. `forking` sets how often branches split off and `decay` how fast they thin and fade. The core is drawn inside a two-layer glow (tight and wide) whose halo peaks at glow_opacity and reaches `glow_radius`. `flicker` n re-seeds it every n frames for a strobing strike |
+| `local_lift_gamma_gain` | `lift` (0, -1..1), `gamma` (1, .1..4), `gain` (1, 0..4), each one number or `[r, g, b]`; `saturation` (1, 0..4), `mix` (1, keyframable), `at` | Lift/Gamma/Gain. Per channel, y = (gain × (x + lift × (1 − x)))^(1/gamma) for x in 0..1: lift raises the blacks without moving white, gain scales the whites, gamma bends the mids. Then saturation round Rec.709 luma; `mix` blends with the ungraded picture. |
+| `local_curves` | `master`, `red`, `green`, `blue` (2..16 points `[x, y]` in 0..1, x increasing; at least one), `mix` (1, keyframable), `at` | RGB Curves. Each curve passes through its points with a monotone cubic between them (it never overshoots), flat before the first point and after the last. The channel curve applies first, then `master`. |
+| `local_lut` | `lut` (a `.cube` file in the project, required), `intensity` (1, keyframable), `at` | 3D LUT. Applies an Adobe/Resolve `.cube` file: 3D tables with trilinear interpolation, or 1D tables per channel, honouring `DOMAIN_MIN`/`DOMAIN_MAX`. The file is checked when the timeline is validated: a wrong entry count, a second size or any keyword other than `TITLE`, `LUT_3D_SIZE`, `LUT_1D_SIZE` and the domain lines is refused rather than guessed. The input is the 8-bit display picture (no log or colour-space conversion), so use LUTs made for Rec.709 display footage. |
+| `local_shader` | `src` (a `.shader.json` plugin in the project, required), `mix` (1, keyframable), `at`, and the plugin's own params (types and ranges from its manifest; numbers and `[x, y]` take keyframes) | A project's own GLSL fragment shader, drawn over the picture so far at `mix`; order 69. docs/SHADERS.md. |
 
 Keyframes (`local_turbulent_displace`, `local_displacement_map` and the effect packs): `[[seconds, value], ...]` from
 the shot start (or `at`), held before the first key and after the last. A key may carry an ease, `[seconds, value, ease]`, that shapes
@@ -444,7 +507,7 @@ value is `[x, y]`. Both effects work on the whole frame, so there is no layer to
 
 Effect packs: the Distort (`local_wave_warp` to `local_mirror`), Light (`local_deep_glow`, `local_lens_flare`,
 `local_light_rays`, `local_light_sweep`), Time (`local_echo`, `local_time_displacement`, `local_posterize_time`,
-`local_frame_blend`), Blur & Sharpen (`local_gaussian_blur`, `local_directional_blur`, `local_radial_blur`, `local_camera_lens_blur`, `local_unsharp_mask`, `local_channel_blur`, `local_tilt_shift`), Stylize (`local_rgb_split`, `local_motion_tile`, `local_find_edges`, `local_emboss`, `local_mosaic`, `local_scatter`) and Generate (`local_fractal_noise`, `local_cell_pattern`, `local_gradient_ramp`, `local_four_color_gradient`, `local_grid`, `local_radio_waves`, `local_lightning`) effects live in `web/fx_<pack>.js`, validated by `openkatana/fx_<pack>.py`. A new pack registers its effects with
+`local_frame_blend`), Blur & Sharpen (`local_gaussian_blur`, `local_directional_blur`, `local_radial_blur`, `local_camera_lens_blur`, `local_unsharp_mask`, `local_channel_blur`, `local_tilt_shift`), Stylize (`local_rgb_split`, `local_motion_tile`, `local_find_edges`, `local_emboss`, `local_mosaic`, `local_scatter`) Colour (`local_lift_gamma_gain`, `local_curves`, `local_lut`) and Generate (`local_fractal_noise`, `local_cell_pattern`, `local_gradient_ramp`, `local_four_color_gradient`, `local_grid`, `local_radio_waves`, `local_lightning`) effects live in `web/fx_<pack>.js`, validated by `openkatana/fx_<pack>.py`. A new pack registers its effects with
 `OpenKatanaLocal.register` and adds its validator to `local_fx.PACKS`. Time effects (`local_echo`, `local_time_displacement`, `local_posterize_time`, `local_frame_blend`) render the same shot at other frames. Each nested render stops just before the effect (its phase and order), so items after it are drawn once, on top. Time effects that come before it in the stack run inside it, up to three levels deep. In the post phase they run first (orders 1-4: posterize time, time displacement, frame blend, echo), as in a compositing stack. Inside a transition each side uses its own shot.
 `preview_effect` renders a short preview of any of these on a moving test card or project media.
 
@@ -511,6 +574,41 @@ seconds).
 |---|---|---|
 | `clip` | `clip` (an id from `clips`), `f0`, `f1`, `src` s or `srcf`, `speed` (1), `fps`, `loop` (loop / pingpong / clamp), `blend` (screen), `opacity` (1), `floor` (0), `tint`, `fit` (cover / contain / stretch) | another clip blended over the picture: dust, film scratches, grain, light leaks. Sampling uses frame centres as shots do; `fps` steps the plate to its own picture rate (24 on a 60-fps canvas gives the 2-3 cadence of a 24p overlay); `floor` cuts the plate's black level ((x - floor) / (1 - floor)) so a hazy plate does not lift the blacks; `tint` multiplies the plate before blending |
 | `adjust` | `f0`, `f1`, `look` (any look: a studio grade, a preset or a filter look), `amt` (1) | an adjustment layer: the look is applied to everything beneath it and mixed back at `amt` |
+
+### Compositing: transforms, masks, mattes and comps
+
+Overlays work as compositing tracks above the shots, with later entries on top.
+
+| Field | On | Fields (defaults) |
+|---|---|---|
+| `transform` | clip, comp | `pos` ([.5, .5]: where the layer's anchor goes on the canvas), `scale` (1, the fitted size), `rot` (degrees, 0), `anchor` ([.5, .5] of the layer) |
+| `mask` | clip, comp, adjust | `shape` rect / ellipse (`box` [x0, y0, x1, y1]) or path (`path`: 3..256 points), `feather` (canvas px, 0), `invert` (false) |
+| `matte` | clip, comp, adjust | `clip` (a clip id), `mode` alpha / alpha_inverted / luma / luma_inverted, `src` or `srcf`, `speed` (1), `loop`, `fit` (cover) |
+
+- **Transforms.** `pos`, `scale`, `rot` and the mask's `box`, `path` and `feather` are animated like `opacity`, in
+  absolute output frames. They also take an ease on a key: `[frame, value, ease]`, with the effect eases (`ease`,
+  `inout3`, `hold`, a cubic-bezier ...).
+- **Masks.** Positions are fractions of the canvas. A path point is `[x, y]`, a corner, or
+  `[x, y, in_x, in_y, out_x, out_y]` with its two Bezier handles. Animated paths keep the same points and handles in
+  every keyframe. `feather` is the width of the soft edge in canvas pixels, and only the shape's own edges are soft:
+  let a box run past the frame (below 0, above 1) to keep that side hard.
+- **Mattes.** A track matte is another clip's alpha, or its luma (Rec. 709), fitted to the canvas and timed from the
+  layer's `f0`. Mask and matte multiply.
+- **Adjustment layers.** The look applies where the mask and matte allow, mixed at `amt`.
+- **Comps.** A `comp` overlay plays another timeline file of the project: `"timeline": "comps/lower-third.json"` takes
+  the clip fields, except that `blend` defaults to normal. It is rendered on its own first, into
+  `.openkatana/cache/comps/`, and used again while its inputs and OpenKatana's code are unchanged. Its frames are
+  then played like a clip, and every file it read is listed in the main render's input manifest.
+  - Comps nest up to 4 deep and never contain themselves.
+  - A comp's sound is not mixed.
+  - A comp's picture is opaque, because every timeline covers its frame. Use a mask, matte, blend or transform to
+    show what is underneath.
+
+```json
+{"type": "clip", "clip": "interview", "f0": 0, "f1": 300, "blend": "normal",
+ "transform": {"pos": [[0, [1.3, 0.75], "outback"], [20, [0.75, 0.75]]], "scale": 0.4},
+ "mask": {"shape": "ellipse", "box": [0.55, 0.55, 0.95, 0.95], "feather": 12}}
+```
 
 `blend` is one of normal, screen, add, multiply, overlay, soft-light, hard-light, lighten, darken, color-dodge,
 color-burn, difference and exclusion. `opacity` and `amt` take a number in 0..1 or keyframes `[[frame, value], ...]`
@@ -619,6 +717,39 @@ Here `box` is `[x,y,width,height]`; eyes are two pixel positions. Optional nose,
 mouth, score and src metadata are validated. Missing faces use `null`, or an entry
 with `box:null`. `faces_size:[width,height]` describes the track coordinate space;
 it defaults to the prepared clip size. Track bytes are hashed in the input manifest.
+
+### Track anchors
+
+Pin text to an object with `anchor:"track"` and `track`, the name of a track in a clip's `tracks`:
+
+```json
+"clips": {"A": {"frames_dir": "plates/A", "n": 120, "fps": 30, "w": 1920, "h": 1080,
+                "tracks": {"ball": "tracks/ball.json"}}},
+"text": [{"type": "font", "text": "BALL", "family": "Inter", "f0": 0, "f1": 120,
+          "anchor": "track", "track": "ball", "track_at": [0.5, 0], "o": [0, -0.3], "size_box": 0.4}]
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `track_at` | `[0.5, 0]` | The point of the box to pin to, as fractions of its width and height (`[0.5, 0]` is the top centre) |
+| `o` | `[0, -0.15]` | Offset from that point in box widths and heights on screen |
+| `size_box` | none | Text size as a fraction of the box's height on screen, within `min` and `max`; without it, `size` applies |
+| `lost` | `hold` | Where the tracker lost the object: `hold` stays at the nearest tracked position, `hide` hides the item |
+
+- **Where the point is drawn.** The point goes through the shot's camera, including zoom, pan, shake and the follow
+  camera, so it stays on the object as the camera moves. The text turns with the camera's roll, not with the object.
+- **When it is hidden.** The text is drawn only on frames whose shot shows a clip with that track. It is hidden on
+  shots of other clips and on specials.
+- **Text layers.** A text layer (`layers` with `type: "text"`) may pin too; its track must be on its own shot's clip.
+- **Smoothing.** Boxes are smoothed within each run of tracked frames: the centre over a Gaussian of 1.4 source frames,
+  the size over 2.6, with a symmetric window narrowed near the run's ends so steady motion is kept exactly.
+- **Coordinates.** Tracks are in the clip's pixels, as `track_object` writes them; `faces_size` applies to the face
+  track only.
+- **Frame trace.** The render's `frame-trace.json` lists the pins drawn on each frame under `pins`: `text`, `layer` or
+  `sticker`, with the screen point `x, y`. For a sticker event, the point is the track point before each sticker's
+  slot offset.
+
+Stickers pin the same way (see Stickers).
 
 `analyze_clip` faces writes such tracks. Its default detector is the bundled YuNet model (MIT, OpenCV Zoo), which
 measures the box, both eyes, the nose tip `[x,y]` and both mouth corners `[[x,y],[x,y]]` on every detected frame and

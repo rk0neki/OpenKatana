@@ -131,7 +131,7 @@ to see or rewire the whole workflow. The six single-purpose Apps:
    The App runs the `preview_effect` tool on its own node,
    **OpenKatana · Preview effect**; its `arguments` JSON takes the other fields
    (`seconds`, `fps`, `at`, `max_width`). Nothing is added to the project timeline.
-   In Full workflow, the **Any of the 75 tools** node in the *Every tool* group
+   In Full workflow, the **Any of the 83 tools** node in the *Every tool* group
    runs `preview_effect` with the same
    JSON arguments.
 

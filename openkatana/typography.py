@@ -6,7 +6,7 @@ def text_item(item, fonts, where, layer=False):
     if isinstance(item,dict) and item.get('type')=='graffiti':
         from .graffiti import graffiti_item
         return graffiti_item(item,where,layer)
-    allowed='type text pos family size fill alpha align weight style stroke lw shadow rot anim anim_d pop sc dt base fade_out boil seed parts kind anchor o size_eu min max render_style tracking scale_x scale_y flicker opacity_keys letter_opacity_keys karaoke on_specials'
+    allowed='type text pos family size fill alpha align weight style stroke lw shadow rot anim anim_d pop sc dt base fade_out boil seed parts kind anchor o size_eu min max render_style tracking scale_x scale_y flicker opacity_keys letter_opacity_keys karaoke on_specials track track_at size_box lost'
     fields(item,allowed+(' at d phase order' if layer else ' f0 f1'),where)
     if item.get('type') not in (('text',) if layer else ('font','word','caption')) or item.get('family') not in fonts:
         raise ContractError('Text requires an explicitly supplied font and a supported text type')
@@ -17,9 +17,13 @@ def text_item(item, fonts, where, layer=False):
         for part in item['parts']:
             if not isinstance(part,list) or len(part)!=2 or not isinstance(part[0],str) or part[1] not in ('bold','thin','heavy'):
                 raise ContractError('Each part requires [text, bold/thin/heavy]')
-    if 'anchor' in item and item['anchor']!='face': raise ContractError('Unsupported text anchor')
+    if 'anchor' in item and item['anchor'] not in ('face','track'): raise ContractError('Unsupported text anchor: face or track')
+    if item.get('anchor')!='track':
+        extra=[k for k in ('track','track_at','size_box','lost') if k in item]
+        if extra: raise ContractError(f'{where}: {", ".join(extra)} need anchor "track"')
+    elif any(k in item for k in ('size_eu',)): raise ContractError(f'{where}: size_eu is for face anchors; use size_box with a track')
     if 'o' in item:
-        if not isinstance(item['o'],list) or len(item['o'])!=2: raise ContractError('Face offset requires two eye-unit coordinates')
+        if not isinstance(item['o'],list) or len(item['o'])!=2: raise ContractError('Anchor offset o requires two coordinates (eye units for a face, box units for a track)')
         for v in item['o']: number(v,where+'.o',-100,100)
     for key in ('size_eu','min','max'):
         if key in item:number(item[key],where+'.'+key,.001,2000)

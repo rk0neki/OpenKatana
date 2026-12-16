@@ -8,7 +8,7 @@ OpenKatana is an independent, open-source **editing engine your AI agent drives:
 
 [![Comfy Registry](https://img.shields.io/badge/Comfy_Registry-OpenKatana-00A67E)](https://registry.comfy.org/nodes/openkatana)
 [![Release v0.1.3](https://img.shields.io/badge/release-v0.1.3-blue)](https://github.com/rk0neki/OpenKatana/releases/tag/v0.1.3)
-[![75 tools](https://img.shields.io/badge/tools-75-6f42c1)](docs/TOOLS.md)
+[![83 tools](https://img.shields.io/badge/tools-83-6f42c1)](docs/TOOLS.md)
 [![CI](https://github.com/rk0neki/OpenKatana/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rk0neki/OpenKatana/actions/workflows/ci.yml)
 [![Tested on Windows, macOS and Linux](https://img.shields.io/badge/tested_on-Windows_%7C_macOS_%7C_Linux-blue)](https://github.com/rk0neki/OpenKatana/actions/workflows/ci.yml)
 [![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
@@ -123,7 +123,7 @@ above remains available.
 
 **Start with Apps → OpenKatana → 00 Full workflow.** It puts every App in one graph:
 one project ID feeds Open Studio, your video, music and photo uploads, Make edit →
-Render to video, a 3D starter and any of the 75 tools. Run it from App mode and
+Render to video, a 3D starter and any of the 83 tools. Run it from App mode and
 Studio opens in its own window.
 
 OpenKatana includes seven saved Apps: **Full workflow**, plus **Open Studio**, **All tools**, **Make a 3D scene**, **Background job**,
@@ -181,7 +181,7 @@ flowchart LR
   agent["Your AI agent<br/>(CLI or MCP)"] --> api
   comfy["ComfyUI Apps<br/>(Comfy SDK nodes)"] --> api
   studio["Studio<br/>(browser editor)"] --> api
-  api["OpenKatana AgentAPI<br/>75 tools, strict JSON contracts"] --> project[("Project files<br/>timeline, media, revisions")]
+  api["OpenKatana AgentAPI<br/>83 tools, strict JSON contracts"] --> project[("Project files<br/>timeline, media, revisions")]
   project --> engine["Render engine<br/>headless Chrome: Canvas 2D, WebGL,<br/>effect packs (web/fx_*.js)"]
   engine --> ffmpeg["FFmpeg<br/>MP4 export"]
   api -. optional .-> models["ComfyUI model workflows<br/>(local or authorized API)"]
@@ -196,8 +196,9 @@ encodes the result. The ComfyUI integration is built on the official Comfy SDK; 
 ## Documentation and compatibility
 
 - [Setup](docs/SETUP.md) · [Studio](docs/STUDIO.md) · [Agent guide](docs/AGENT_INTERFACE.md) · [All tools](docs/TOOLS.md)
-- [Timeline](docs/TIMELINE.md) · [Editor tools](docs/EDITOR_TOOLS.md) · [Effects](docs/EXPANSION.md) · [Effects playbook](docs/EFFECTS-PLAYBOOK.md)
-- [3D](docs/SCENE3D.md) · [WebGL](docs/WEBGL.md) · [Blender](docs/ANIMATION.md)
+- [Timeline](docs/TIMELINE.md) · [Rendering speed](docs/RENDERING.md) · [Editor tools](docs/EDITOR_TOOLS.md) · [Effects](docs/EXPANSION.md) · [Effects playbook](docs/EFFECTS-PLAYBOOK.md)
+- [3D](docs/SCENE3D.md) · [WebGL](docs/WEBGL.md) · [Shader plugins](docs/SHADERS.md) · [Blender](docs/ANIMATION.md)
+- [Templates and batches](docs/TEMPLATES.md)
 - [Compositions](docs/COMPOSITIONS.md) · [HDR](docs/HDR.md) · [Models](docs/COMFY_MODELS.md)
 - [Capabilities](docs/CAPABILITY-MATRIX.md) · [Limits](docs/CAPABILITY-GAPS.md) · [Validation](docs/VALIDATION.md)
 - [Contributing](CONTRIBUTING.md) · [Skill](skills/openkatana-video/SKILL.md) · [Release notes](docs/RELEASE-NOTES.md)

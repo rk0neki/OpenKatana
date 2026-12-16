@@ -3,11 +3,13 @@ saved timeline has been looked at (preview_source or source_contact_sheet on tha
 revision has been previewed (preview_timeline). Records live in <project>/.openkatana/review-gates.json; they are
 evidence that the images were produced for the agent, not proof of human review."""
 import json
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .contracts import ContractError
-from .render import digest, write_json
+from .locks import exclusive, lock_file
+from .render import digest, read_json, write_json
 
 
 def _path(root):
@@ -16,14 +18,23 @@ def _path(root):
 
 def load(root):
     p = _path(root)
-    data = json.loads(p.read_text(encoding='utf-8')) if p.is_file() else {}
+    data = read_json(p) if p.is_file() else {}
     return {'strict': data.get('strict', False), 'inspected': data.get('inspected', {}), 'previewed': data.get('previewed', {}),
             'require_motion': data.get('require_motion', False), 'motion': data.get('motion', {}), 'mattes': data.get('mattes', {})}
 
 
+@contextmanager
+def changing(root):
+    """Read-modify-write review-gates.json under a cross-process lock, so two recorders never lose each other's entry."""
+    with exclusive(lock_file(root, 'review-gates.json'), 'Another program is updating the review records; retry in a moment'):
+        data = load(root)
+        yield data
+        save(root, data)
+
+
 def record_matte(root, mask_sha, clip_id, accepted, note=''):
-    data = load(root); data['mattes'][mask_sha] = {'clip': clip_id, 'accepted': bool(accepted), 'note': note, 'at': datetime.now(timezone.utc).isoformat()}
-    save(root, data)
+    with changing(root) as data:
+        data['mattes'][mask_sha] = {'clip': clip_id, 'accepted': bool(accepted), 'note': note, 'at': datetime.now(timezone.utc).isoformat()}
 
 
 MATTE_FX = ('cutout', 'outline', 'contour', 'contour_glow')
@@ -50,26 +61,28 @@ def save(root, data):
 
 
 def set_strict(root, strict, require_motion=None):
-    data = load(root); data['strict'] = bool(strict)
-    if require_motion is not None:
-        data['require_motion'] = bool(require_motion)
-    save(root, data); return data
+    with changing(root) as data:
+        data['strict'] = bool(strict)
+        if require_motion is not None:
+            data['require_motion'] = bool(require_motion)
+    return data
 
 
 def record_motion(root, revision, assessment):
     """A measured motion assessment (revise_motion) for a timeline revision."""
-    data = load(root); data['motion'][revision] = {**assessment, 'at': datetime.now(timezone.utc).isoformat()}
-    save(root, data)
+    with changing(root) as data:
+        data['motion'][revision] = {**assessment, 'at': datetime.now(timezone.utc).isoformat()}
 
 
 def record_inspection(root, source, via):
-    data = load(root); data['inspected'][digest(source)] = {'path': str(source), 'via': via, 'at': datetime.now(timezone.utc).isoformat()}
-    save(root, data)
+    sha = digest(source)   # hashing a large source happens before the lock
+    with changing(root) as data:
+        data['inspected'][sha] = {'path': str(source), 'via': via, 'at': datetime.now(timezone.utc).isoformat()}
 
 
 def record_preview(root, revision, frames):
-    data = load(root); data['previewed'][revision] = {'frames': list(frames), 'at': datetime.now(timezone.utc).isoformat()}
-    save(root, data)
+    with changing(root) as data:
+        data['previewed'][revision] = {'frames': list(frames), 'at': datetime.now(timezone.utc).isoformat()}
 
 
 def missing(root, state):

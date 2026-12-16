@@ -1,6 +1,6 @@
 # Tool reference
 
-OpenKatana has 75 tools, shared by the CLI, the MCP server and the ComfyUI
+OpenKatana has 83 tools, shared by the CLI, the MCP server and the ComfyUI
 nodes. This page is generated from the tool catalog by
 `python scripts/build_tools_doc.py`; do not edit it by hand.
 
@@ -25,15 +25,16 @@ guide with details and limits. Parameters ending in `?` are optional.
 |---|---|---|
 | [Start and discover](#start-and-discover) | 4 | [Agent guide](AGENT_INTERFACE.md) |
 | [Bring in and inspect media](#bring-in-and-inspect-media) | 8 | [Editor tools](EDITOR_TOOLS.md) |
-| [Author the timeline](#author-the-timeline) | 6 | [Timeline](TIMELINE.md), [Release tools](RELEASE-TOOLS.md) |
+| [Author the timeline](#author-the-timeline) | 8 | [Timeline](TIMELINE.md), [Release tools](RELEASE-TOOLS.md) |
+| [Templates and batches](#templates-and-batches) | 2 | [Templates](TEMPLATES.md) |
 | [Music, sound and captions](#music-sound-and-captions) | 7 | [Editor tools](EDITOR_TOOLS.md) |
-| [Analysis and effects](#analysis-and-effects) | 6 | [Effects](EXPANSION.md) |
+| [Analysis and effects](#analysis-and-effects) | 9 | [Effects](EXPANSION.md) |
 | [Match a reference](#match-a-reference) | 8 | [Editor tools](EDITOR_TOOLS.md) |
 | [Fonts and text shaping](#fonts-and-text-shaping) | 3 | [Editor tools](EDITOR_TOOLS.md), [Release tools](RELEASE-TOOLS.md) |
 | [Compositions and plugins](#compositions-and-plugins) | 6 | [Compositions](COMPOSITIONS.md) |
 | [3D scenes and WebGL](#3d-scenes-and-webgl) | 7 | [3D](SCENE3D.md), [WebGL](WEBGL.md) |
 | [Blender and authored animation](#blender-and-authored-animation) | 6 | [Animation](ANIMATION.md) |
-| [Render and review](#render-and-review) | 5 | [Editor tools](EDITOR_TOOLS.md), [Validation](VALIDATION.md) |
+| [Render and review](#render-and-review) | 6 | [Editor tools](EDITOR_TOOLS.md), [Validation](VALIDATION.md) |
 | [ComfyUI models](#comfyui-models) | 7 | [Models](COMFY_MODELS.md) |
 | [HDR](#hdr) | 2 | [HDR](HDR.md) |
 
@@ -75,6 +76,17 @@ Guide: [Timeline](TIMELINE.md) · [Release tools](RELEASE-TOOLS.md)
 | `save_timeline` | Save the agent's authored timeline; pass the revision from get_project (null for first save). | `project_id`, `timeline`, `revision` |
 | `edit_timeline` | Propose or atomically save RFC 6902 timeline operations against an exact revision. | `project_id`, `operations`, `revision`, `save?` |
 | `preview_timeline` | See actual rendered frames of the saved timeline, including text/masks/camera/effects. | `project_id`, `frames` |
+| `auto_reframe` | Propose the saved timeline at another size (e.g. | `project_id`, `width`, `height`, `smooth?`, `deadband?`, `ly?` |
+| `transcript_edit` | Cut a talking-head recording (an imported video asset) by editing its transcript (a words file from transcribe_audio, project path or absolute). | `project_id`, `words`, `asset`, `text?`, `ranges?`, `remove_fillers?`, `fillers?`, `max_gap?`, `pad?`, `offset?`, `fps?`, `width?`, `height?`, `audio?` |
+
+## Templates and batches
+
+Guide: [Templates](TEMPLATES.md)
+
+| Tool | What it does | Parameters |
+|---|---|---|
+| `check_template` | Check a template (a folder with template.json and files/, or a .oktemplate file): its params, slots and files, and with rows (or a .csv/.json rows_file) each row's values and media. | `template`, `rows?`, `rows_file?`, `pack_to?` |
+| `render_batch` | Make one project per row from a template (project_prefix-<row id or number>), fill and save its timeline, and queue its render: max_parallel renders of the batch run at once (one shared queue), by priority. | `template`, `project_prefix`, `request_id`, `rows?`, `rows_file?`, `max_parallel?`, `priority?`, `workers?`, `encoder?`, `master?`, `max_memory_gb?` |
 
 ## Music, sound and captions
 
@@ -88,7 +100,7 @@ Guide: [Editor tools](EDITOR_TOOLS.md)
 | `fill_storyboard` | Put imported footage into storyboard slots of the saved timeline (fills: [{slot, asset_id, srcf?}]; each slot's other shot settings are kept) and save a new revision. | `project_id`, `storyboard_id`, `fills?` |
 | `list_sfx` | Browse OpenKatana's own synthesised sound effects (no recordings or licences involved): name, category, variants, duration and default level. | `category?` |
 | `transcribe_audio` | Transcribe speech locally with word timings (faster-whisper; a Whisper model already in the local cache, see get_capabilities transcription; never downloaded). | `project_id`, `source`, `model?`, `language?`, `start?`, `duration?` |
-| `make_captions` | Turn supplied word timings (words JSON or SRT/VTT; no transcription) into caption text events for the timeline, grouped for reading (max_chars/max_words/max_gap/max_duration, sentence ends), in a style (clean, bold_pop, karaoke with per-word highlight, lower_third, title_card), plus SRT and WebVTT files. | `project_id`, `words`, `family`, `fps?`, `style?`, `size?`, `height?`, `offset?`, `highlight?`, `karaoke_mode?`, `max_chars?`, `max_words?`, `max_gap?`, `max_duration?` |
+| `make_captions` | Turn supplied word timings (words JSON or SRT/VTT; no transcription) into caption text events for the timeline, grouped for reading (max_chars/max_words/max_gap/max_duration, sentence ends), in a style (clean, bold_pop, karaoke with per-word highlight, lower_third, title_card), plus SRT and WebVTT files. | `project_id`, `words`, `family`, `fps?`, `style?`, `size?`, `height?`, `offset?`, `highlight?`, `karaoke_mode?`, `max_chars?`, `max_words?`, `max_gap?`, `max_duration?`, `lyrics?` |
 
 ## Analysis and effects
 
@@ -100,8 +112,11 @@ Guide: [Effects](EXPANSION.md)
 | `analyze_energy` | Measure a video's energy: cuts, white/black flashes, shake bursts, pans and motion hits (each with a ready timeline entry: specials / cam.shake / cam.pan / cam.punch), per-second rates and a 0.5 s energy curve, plus a chart image. | `project_id`, `source`, `reference?`, `start?`, `duration?`, `canvas_w?`, `floor?` |
 | `review_mask` | Review a clip's matte: sheets of the source every `step` s plus the last frame with the background tinted, the matte edge outlined and coverage per frame; flags empty/full mattes and coverage jumps. | `project_id`, `clip_id`, `step?`, `accept?`, `note?` |
 | `morph_images` | Morph two local images using geometric ORB correspondence or explicit normalized landmarks. | `project_id`, `source`, `target`, `width?`, `height?`, `fps?`, `frames?`, `points?` |
-| `render_page` | Render a project HTML/CSS/SVG/Canvas page that defines window.openkatanaPage = {width, height, fps, frames, render(t, f)} into PNG frames (render(f/fps, f) per frame) after a forward/reverse determinism check; returns a clip to add to the timeline. | `project_id`, `page`, `frames?`, `fps?` |
+| `render_page` | Render a project HTML/CSS/SVG/Canvas page that defines window.openkatanaPage = {width, height, fps, frames, render(t, f)} into PNG frames (render(f/fps, f) per frame) after a forward/reverse determinism check; returns a clip to add to the timeline. | `project_id`, `page`, `frames?`, `fps?`, `workers?` |
 | `preview_effect` | See ONE timeline effect before using it: a short mp4 and a 6-frame contact sheet of a shot with only that effect. | `project_id`, `effect`, `params?`, `source?`, `seconds?`, `fps?`, `at?`, `max_width?` |
+| `video_scopes` | Read a still or video frames (1..6 times, default [0]) on scopes: luma waveform, RGB parade, vectorscope with 75% bar targets and the skin-tone line, and histogram, as one picture per time, plus the numbers: luma levels, crushed and clipped percentages, per-channel clipping, the share outside broadcast 16..235, saturation and the colour cast. | `project_id`, `source`, `times?`, `scopes?` |
+| `match_color` | Propose a grade that brings one shot (source: a video or still) to another's levels and colour balance (reference), read from frames at the given times (1..6 each, default [0]). | `project_id`, `source`, `reference`, `source_times?`, `reference_times?` |
+| `track_object` | Track a box ([x, y, w, h] in source pixels, drawn on source frame `start`) through a clip of the saved timeline (or an imported image/video asset id) and write tracks/<name>.json in the face-track format. | `project_id`, `clip`, `start`, `box`, `name?`, `min_score?`, `fill_gap?` |
 
 ## Match a reference
 
@@ -137,7 +152,7 @@ Guide: [Compositions](COMPOSITIONS.md)
 | `create_composition` | Create an original responsive composition. | `project_id`, `name?`, `width?`, `height?`, `fps?`, `frames?` |
 | `save_composition` | Validate/save a composition with a revision guard and history. | `project_id`, `path`, `document`, `revision` |
 | `inspect_composition` | Preview actual layout, font loading, grapheme ranges and overflow at a viewport size. | `project_id`, `path`, `frame?`, `width?`, `height?` |
-| `render_composition` | Render a responsive composition offline with deterministic seeking checks. | `project_id`, `path`, `width?`, `height?`, `video?` |
+| `render_composition` | Render a responsive composition offline with deterministic seeking checks. | `project_id`, `path`, `width?`, `height?`, `video?`, `workers?` |
 | `list_plugins` | Load trusted project plugin manifests; list actual components, effects, operators and parameter contracts. | `project_id`, `manifests?` |
 | `run_plugin_operator` | Run an original plugin operation as a validated, deterministic proposal; never saves. | `project_id`, `operator`, `document`, `parameters?`, `manifests?`, `kind?` |
 
@@ -174,9 +189,10 @@ Guide: [Editor tools](EDITOR_TOOLS.md) · [Validation](VALIDATION.md)
 
 | Tool | What it does | Parameters |
 |---|---|---|
-| `start_render` | Render a saved timeline asynchronously. | `project_id`, `request_id` |
+| `start_render` | Render a saved timeline asynchronously. | `project_id`, `request_id`, `workers?`, `stream?`, `gpu?`, `encoder?`, `priority?`, `max_parallel?`, `master?`, `max_memory_gb?` |
 | `get_render` | Read a recorded render status and output path, also after MCP reconnects. | `project_id`, `job_id` |
 | `review_render` | Record the agent's review against rendered source/timeline hashes. | `project_id`, `job_id`, `decision`, `notes` |
+| `frame_comments` | Review comments pinned to a frame of the saved edit, optionally at a point (x, y in 0..1): the person adds them in Studio's preview, the agent reads and answers them here. | `project_id`, `action`, `frame?`, `text?`, `x?`, `y?`, `comment_id?`, `note?`, `include_resolved?` |
 | `revise_motion` | Bounded motion revision loop: render the saved timeline, measure per-second cuts, flashes, shake frames, jitter, camera movement and motion energy against a reference video (analyze_energy measures), then up to max_revisions (0-4) times propose camera-only edits on unlocked shots (shake bursts, pans, punch hits at the reference's event times; amplitude scaling bounded 0.5-2x per step), re-render and re-measure; the best attempt is kept. | `project_id`, `reference`, `max_revisions?`, `locked_shots?`, `floor?`, `reference_start?`, `reference_duration?`, `apply?`, `ceiling?` |
 | `analyze_render_motion` | Measure decoded-frame optical flow and candidate judder/stalls, excluding planned cuts. | `project_id`, `source`, `cuts?`, `work_width?`, `moving?`, `ratio?`, `stall?` |
 

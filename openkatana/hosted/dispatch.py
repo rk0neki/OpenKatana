@@ -52,6 +52,34 @@ class HostedAPI(AgentAPI):
         record_preview(root, fingerprint(timeline), frames)
         return result
 
+    def start_render(self, project_id: str, request_id: str) -> dict:
+        """Start a resumable render of the latest saved timeline, idempotent by request_id. Hosted renders always use
+        one browser, the CPU and libx264, with no delivery master; more browsers were not tested inside the worker
+        container's limits."""
+        return super().start_render(project_id, request_id, workers=1, stream=False, gpu=False, encoder='libx264', master=None)
+
+    def render_page(self, project_id: str, page: str, frames: int | None = None, fps: float | None = None) -> dict:
+        """Render a project HTML/CSS/SVG/Canvas page that defines window.openkatanaPage = {width, height, fps, frames, render(t, f)}
+        into PNG frames after a forward/reverse determinism check; returns a clip to add to the timeline. Same-origin
+        only. Hosted page renders use one browser; more were not tested inside the worker container's limits."""
+        return super().render_page(project_id, page, frames, fps, workers=1)
+
+    def render_composition(self, project_id: str, path: str, width: int | None = None, height: int | None = None,
+                           video: bool = True) -> dict:
+        """Render a responsive composition offline with deterministic seeking checks. Returns a normal timeline clip.
+        Hosted compositions render in one browser; more were not tested inside the worker container's limits."""
+        return super().render_composition(project_id, path, width, height, video, workers=1)
+
+    def check_template(self, template: str, rows: list[dict] | None = None, rows_file: str | None = None,
+                       pack_to: str | None = None) -> dict:
+        """Templates and batches run on a local install in this release (they read local folders and make many projects)."""
+        raise ValueError('Templates and batch renders run on a local OpenKatana install, not in the hosted pilot')
+
+    def render_batch(self, template: str, project_prefix: str, request_id: str, rows: list[dict] | None = None,
+                     rows_file: str | None = None, max_parallel: int = 1, priority: int = 0) -> dict:
+        """Templates and batches run on a local install in this release (they read local folders and make many projects)."""
+        raise ValueError('Templates and batch renders run on a local OpenKatana install, not in the hosted pilot')
+
     def _source(self, source):
         p = super()._source(source)
         fonts = Path(__file__).resolve().parents[1] / 'fonts'

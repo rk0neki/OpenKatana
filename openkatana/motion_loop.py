@@ -174,6 +174,10 @@ def not_responding(before_rows, now_rows, k):
             and dist(now[r['measure']]) >= dist(r) - 1e-9]
 
 
+PHOTOSENSITIVE = {'flash_rate', 'flash_local', 'red_flash'}
+TEXT_QA = {'text_contrast', 'text_overlap', 'text_over_face'}
+
+
 def run(root, edit, reference, out, max_revisions=2, locked=(), floor=.6, ref_start=0.0, ref_duration=None, render_fn=None, ceiling=None):
     from .render import render as default_render
     from .contracts import validate
@@ -194,9 +198,11 @@ def run(root, edit, reference, out, max_revisions=2, locked=(), floor=.6, ref_st
         tmp = root / f'.motion-{uuid.uuid4().hex[:8]}.json'   # the renderer resolves media against the timeline's folder
         tmp.write_text(json.dumps(cur), encoding='utf-8')
         try:
-            render_fn(tmp, d / 'render')
+            receipt = render_fn(tmp, d / 'render')
         finally:
             tmp.unlink(missing_ok=True)
+        qa = (receipt or {}).get('qa') or {} if isinstance(receipt, dict) else {}
+        qa_codes = sorted({w['code'] for w in qa.get('warnings', [])})
         video = d / 'draft.mp4'; shutil.move(str(d / 'render' / 'video.mp4'), video)
         shutil.rmtree(d / 'render' / 'frames', ignore_errors=True)
         m = measure(video, 0.0, None, W); chk = check(m, ref, floor, ceiling)
@@ -214,11 +220,16 @@ def run(root, edit, reference, out, max_revisions=2, locked=(), floor=.6, ref_st
         attempts.append({'attempt': k, 'ok': chk['pass'], 'fails': [r for r in chk['rows'] if r['verdict'].startswith('FAIL')], 'score': sc,
                          'check_rows': chk['rows'], 'measured_rows': measured_rows,
                          'rates': m['rates'], 'changes': changes, 'video': str(video), 'chart': chart(m, d / 'energy.png'),
-                         'structure_preserved': structure(cur) == original,
+                         'structure_preserved': structure(cur) == original, 'qa_warnings': qa_codes,
                          'locked_shots_unchanged': all(cur['shots'][i].get('cam') == edit['shots'][i].get('cam') for i in locked)})
         if best is not None:
             unresponsive += not_responding(best[3]['rows'], chk['rows'], k)
-        if best is None or sc < best[1]:
+        # render QA as a critic: a camera revision that brings a photosensitivity warning attempt 0 did not have is
+        # never kept, however well it scores against the reference
+        added_risk = sorted(set(qa_codes) & PHOTOSENSITIVE - set(attempts[0]['qa_warnings'])) if k else []
+        if added_risk:
+            attempts[-1]['rejected'] = f'adds render QA warnings {added_risk}'
+        elif best is None or sc < best[1]:
             best = (k, sc, cur, chk)
         if chk['pass'] or k == max_revisions:
             break
@@ -233,8 +244,10 @@ def run(root, edit, reference, out, max_revisions=2, locked=(), floor=.6, ref_st
             break
         tried.add(key)
     k, sc, best_edit, chk = best
+    qa_items = [f'render QA: {code} (camera changes cannot fix it; see the attempt receipt)' for code in attempts[k]['qa_warnings']
+                if code in PHOTOSENSITIVE | TEXT_QA]
     editor_items = [f"{r['measure']} {r['verdict'].lower()} (ours {r['ours']} vs reference {r['reference']}): cut/flash structure is the editor's call"
-                    for r in chk['rows'] if r['verdict'].startswith('FAIL') and KEY[r['measure']] in ('cuts_ps', 'flashes_ps')] +                    [x for x in editor_items if 'handheld' in x or 'timeline-level' in x] + list(dict.fromkeys(unresponsive))
+                    for r in chk['rows'] if r['verdict'].startswith('FAIL') and KEY[r['measure']] in ('cuts_ps', 'flashes_ps')] + qa_items +                    [x for x in editor_items if 'handheld' in x or 'timeline-level' in x] + list(dict.fromkeys(unresponsive))
     return {'schema': 'openkatana.motion-loop/1', 'status': 'pass' if chk['pass'] else 'needs_editor', 'max_revisions': max_revisions, 'floor': floor, 'ceiling': ceiling,
             'reference': {'source': str(reference), 'start': ref_start, 'rates': ref['rates']}, 'attempts': attempts, 'best_attempt': k,
             'best_score': sc, 'timeline': best_edit, 'editor_items': editor_items, 'locked_shots': sorted(locked),
