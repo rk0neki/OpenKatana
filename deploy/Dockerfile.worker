@@ -10,7 +10,9 @@ RUN curl --fail --location --retry 2 --user-agent 'Mozilla/5.0' \
     && rm /tmp/blender.tar.xz && ln -s /opt/blender/blender /usr/local/bin/blender
 WORKDIR /opt/openkatana
 COPY . .
-RUN python -m pip install --no-cache-dir '.[hosted,vision,text]' \
+# Playwright is pinned here: the driver bundled with 1.66 (Node 26) closes its connection when it starts
+# inside the gVisor sandbox, and 1.64.1 is the last version the hosted check passed with.
+RUN python -m pip install --no-cache-dir '.[hosted,vision,text]' 'playwright==1.64.1' \
     && useradd --uid 1000 --create-home editor \
     && dpkg-query -W > /opt/system-packages.txt
 ENV OPENKATANA_CHROME=/usr/bin/chromium \

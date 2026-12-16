@@ -34,7 +34,7 @@
     "comfy_nodes/media.py": "39f0b79d2fadd45de051321f2825863e783101f8537ef9b226fa11be291d4868",
     "comfy_nodes/web/openkatana.js": "5d22ffdfe5ada4962365e4f6058c68a48a2c6e9a3ad158001b9c30b220ac99f7",
     "deploy/Caddyfile": "9c51f7bacfb4f0c7f02aeff04733cb910b9923b7c917af6255bed468cd76ad15",
-    "deploy/Dockerfile.worker": "64c0e975a42218d84b7dd42cc57f877645ebb575892d6ef2a2a0e2a6965e26ee",
+    "deploy/Dockerfile.worker": "77b03d2fb086fa51e5cf2ff36282203ee7e034323d5dac4799b4f8108d9c6148",
     "deploy/hosting.example.json": "8d961bfbb90d539aee3dce42248c0c4d4ec70e407fc544083f69aafdc25c20e7",
     "deploy/openkatana-web.service": "f0ee32f26316884849f337541877d175e18075fce3ddcd602c3e25ae4750f600",
     "deploy/openkatana-worker.service": "cbd25e3795946245d7bf62c59c8ef0434e4dfb0ad8a13605bb22ad0f712339d2",
