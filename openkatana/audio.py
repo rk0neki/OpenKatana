@@ -4,11 +4,62 @@ Validation and rendering share one track planner (`plan_tracks`), so every probl
 (missing audio stream, trim beyond the recording, fades longer than the span, nothing inside the output interval,
 copy-mode length, clipping without the limiter) is reported by validate_timeline instead of by a failed render job.
 """
+from collections import deque
+from contextlib import ExitStack
 from pathlib import Path
 import subprocess
 import tempfile
 import numpy as np
 from .contracts import ContractError,fields,number,local_path
+
+BLOCK=48000   # samples per block when audio is read in pieces: one second; keep it a multiple of 480 (10 ms ducking windows)
+
+
+class _Stream:
+    """The raw f32le samples an ffmpeg command writes to stdout, read a block at a time, so a long recording is never
+    held in memory whole. Leaving the block waits for ffmpeg and raises CalledProcessError if it failed, like
+    subprocess.run(check=True); leaving with an exception stops ffmpeg instead."""
+    def __init__(self,args,channels=1):
+        self.channels=channels;self.errors=tempfile.TemporaryFile()
+        self.process=subprocess.Popen([str(a) for a in args],stdout=subprocess.PIPE,stderr=self.errors,stdin=subprocess.DEVNULL)
+    def __enter__(self):return self
+    def read(self,frames):
+        """Up to `frames` frames as a (k, channels) float32 array; fewer only where the output ends."""
+        size=frames*4*self.channels;chunks=[];got=0
+        while got<size:
+            data=self.process.stdout.read(size-got)
+            if not data:break
+            chunks.append(data);got+=len(data)
+        raw=b''.join(chunks)
+        return np.frombuffer(raw,dtype='<f4',count=len(raw)//(4*self.channels)*self.channels).reshape(-1,self.channels)
+    def __exit__(self,kind,error,trace):
+        try:
+            if kind is None:
+                while self.process.stdout.read(1<<16):pass   # output past what was needed is read and dropped
+                self.process.stdout.close()
+                if self.process.wait():
+                    self.errors.seek(0)
+                    raise subprocess.CalledProcessError(self.process.returncode,self.process.args,stderr=self.errors.read())
+            else:
+                self.process.kill();self.process.stdout.close();self.process.wait()
+        finally:
+            self.errors.close()
+        return False
+
+
+def _stream_peak(args):
+    """(largest |sample|, number of samples) of an ffmpeg command's f32le output, read a block at a time."""
+    peak=np.float32(0);count=0
+    with _Stream(args) as s:
+        while len(x:=s.read(BLOCK*2)):
+            peak=np.maximum(peak,np.max(np.abs(x)));count+=x.size
+    return float(peak),count
+
+
+def _file_peak(path):
+    """(largest |sample|, stereo frames) of a rendered mix."""
+    peak,count=_stream_peak(['ffmpeg','-v','error','-i',str(path),'-f','f32le','-'])
+    return peak,count//2
 
 
 def _stream_info(path):
@@ -147,24 +198,26 @@ def validate_audio(audio,root=None,duration=None):
         if d['track']==d['under']:raise ContractError(f'{where}: a track cannot duck under itself')
         number(d.get('db',-10),f'{where}.db',-60,0);number(d.get('threshold_db',-40),f'{where}.threshold_db',-80,0)
         number(d.get('attack',.05),f'{where}.attack',.001,2);number(d.get('release',.3),f'{where}.release',.01,5)
-    if root and duration is not None:
-        audio=expanded(audio,root)
-        plan=plan_tracks(audio,root,duration)
-        if not audio.get('limiter') and 'loudness' not in audio:_check_clipping(audio,root,duration,plan)
+    if root and duration is not None:   # checking writes nothing to the project: uncached cue sounds go to a temporary folder
+        with tempfile.TemporaryDirectory(prefix='openkatana-check-') as scratch:
+            audio=expanded(audio,root,scratch)
+            plan=plan_tracks(audio,root,duration)
+            if not audio.get('limiter') and 'loudness' not in audio:_check_clipping(audio,root,duration,plan)
 
 
-def expanded(audio,root):
-    """Mix with each sound-effect cue appended as a track of its generated file (audit F-SFX-001)."""
+def expanded(audio,root,scratch=None):
+    """Mix with each sound-effect cue appended as a track of its generated file (audit F-SFX-001). With `scratch`,
+    uncached cue sounds are generated there rather than in the project (see sfx.cue_track)."""
     if not audio or audio.get('mode')!='mix' or not audio.get('cues'):return audio
     from .sfx import cue_track
-    return {**{k:v for k,v in audio.items() if k!='cues'},'tracks':list(audio.get('tracks',[]))+[cue_track(c,root) for c in audio['cues']]}
+    return {**{k:v for k,v in audio.items() if k!='cues'},'tracks':list(audio.get('tracks',[]))+[cue_track(c,root,scratch) for c in audio['cues']]}
 
 
 def plan_tracks(audio,root,duration):
     """Resolve every track against its recording and the output interval; raise ContractError on anything unrenderable."""
     plan=[]
     for i,t in enumerate(audio['tracks']):
-        path=local_path(root,t['src']);_stream,total=_stream_info(path)
+        path=Path(t['_path']) if '_path' in t else local_path(root,t['src']);_stream,total=_stream_info(path)   # _path: a cue being checked
         start=t.get('start',0);at=t.get('at',0);speed=t.get('speed',1);label=f'audio track {i} ({t["src"]})'
         if at>=duration:raise ContractError(f'{label}: placed at {at} s, at or after the end of the {duration:.3f} s timeline')
         if start>=total:raise ContractError(f'{label}: start {start} s is beyond the {total:.3f} s recording')
@@ -180,20 +233,19 @@ def plan_tracks(audio,root,duration):
 
 def _noise_floor(p):
     """The track's noise floor for the denoiser: the 10th percentile of its 50 ms RMS levels in dB (the quietest
-    stretches, where only the noise is), kept within -80..-20 dB."""
-    raw=subprocess.run(['ffmpeg','-v','error','-ss',str(p['start']),'-t',str(p['span']*p['speed']),'-i',str(p['path']),'-ac','1','-ar','48000','-f','f32le','-'],
-                       capture_output=True,check=True,stdin=subprocess.DEVNULL).stdout
-    x=np.frombuffer(raw,dtype='<f4');win=2400;m=len(x)//win
-    if m==0:return -60.0
-    levels=20*np.log10(np.maximum(1e-9,np.sqrt(np.mean(x[:m*win].reshape(m,win).astype(np.float64)**2,axis=1))))
-    return round(float(np.clip(np.percentile(levels,10)+1,-80,-20)),1)
+    stretches, where only the noise is), kept within -80..-20 dB. Read a block at a time; only the levels are kept."""
+    win=2400;levels=[];rest=np.zeros(0,dtype=np.float32)
+    with _Stream(['ffmpeg','-v','error','-ss',str(p['start']),'-t',str(p['span']*p['speed']),'-i',str(p['path']),'-ac','1','-ar','48000','-f','f32le','-']) as s:
+        while len(block:=s.read(BLOCK)):
+            x=np.concatenate([rest,block[:,0]]);m=len(x)//win
+            if m:levels.append(20*np.log10(np.maximum(1e-9,np.sqrt(np.mean(x[:m*win].reshape(m,win).astype(np.float64)**2,axis=1)))))
+            rest=x[m*win:]
+    if not levels:return -60.0
+    return round(float(np.clip(np.percentile(np.concatenate(levels),10)+1,-80,-20)),1)
 
 
 def _segment_peak(p):
-    raw=subprocess.run(['ffmpeg','-v','error','-ss',str(p['start']),'-t',str(p['span']*p['speed']),'-i',str(p['path']),'-ac','2','-f','f32le','-'],
-                       capture_output=True,check=True,stdin=subprocess.DEVNULL).stdout
-    samples=np.frombuffer(raw,dtype='<f4')
-    return float(np.max(np.abs(samples),initial=0))
+    return _stream_peak(['ffmpeg','-v','error','-ss',str(p['start']),'-t',str(p['span']*p['speed']),'-i',str(p['path']),'-ac','2','-f','f32le','-'])[0]
 
 
 def _top(v):return max(k[1] for k in v) if isinstance(v,list) else v
@@ -261,47 +313,105 @@ def _track_chain(p,tag='0'):
     return chain
 
 
-def _curve(v,at,n,default):
-    """Per-sample values of a number or keyframes (seconds from the track's `at`) over the n output samples."""
+def _curve(v,at,n,default,start=0):
+    """Per-sample values of a number or keyframes (seconds from the track's `at`) over n output samples from `start`."""
     if not isinstance(v,list):return np.full(n,default if v is None else v,dtype=np.float32)
-    times=np.arange(n,dtype=np.float64)/48000-at
+    times=np.arange(start,start+n,dtype=np.float64)/48000-at
     return np.interp(times,[k[0] for k in v],[k[1] for k in v]).astype(np.float32)
 
 
-def _signals(audio,duration,plan):
-    """Each track rendered to (n, 2) samples at its place, keyframed volume and pan applied, and the ducking gains."""
-    n=round(duration*48000);signals=[]
-    for p in plan:
-        chain=_track_chain(p)+[f'apad=whole_len={n}',f'atrim=end_sample={n}']
-        raw=subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(p['path']),'-af',','.join(chain),'-ar','48000','-ac','2','-f','f32le','-'],
-                           capture_output=True,check=True,stdin=subprocess.DEVNULL).stdout
-        x=np.frombuffer(raw,dtype='<f4').reshape(-1,2)[:n];x=np.pad(x,((0,n-len(x)),(0,0)))
-        t=p['track']
-        if _keyed(t):
-            volume=_curve(t.get('volume',1),p['at'],n,1);pan=_curve(t.get('pan',0),p['at'],n,0)
-            x=x*np.stack([np.minimum(1,1-pan),np.minimum(1,1+pan)],1)*volume[:,None]
-        signals.append(x.astype(np.float32))
-    gains=[np.ones(n,dtype=np.float32) for _ in plan];win=480   # 10 ms level windows
-    for d in audio.get('duck',[]):
-        sc=signals[d['under']].mean(axis=1);m=n//win
-        level=20*np.log10(np.maximum(1e-9,np.sqrt(np.mean(sc[:m*win].reshape(m,win)**2,axis=1))))
-        active=(level>d.get('threshold_db',-40)).astype(np.float32)
-        a=1-np.exp(-win/(48000*d.get('attack',.05)));r=1-np.exp(-win/(48000*d.get('release',.3)));env=np.zeros(m,dtype=np.float32);v=0.0
-        for k in range(m):
-            v+=(a if active[k]>v else r)*(active[k]-v);env[k]=v
-        g=10**(d.get('db',-10)*np.repeat(env,win)/20);g=np.pad(g,(0,n-len(g)),mode='edge')
-        gains[d['track']]=np.minimum(gains[d['track']],g.astype(np.float32))
-    return [s*g[:,None] for s,g in zip(signals,gains)]
+def _duck_block(under,d,state):
+    """One block of a duck's gain on its `track`, from the `under` track's samples in the same block. While the level of
+    a 10 ms window of `under` is above threshold_db the gain moves toward db, with attack/release smoothing. `state`
+    carries [envelope value, gain of the last whole window] from block to block; samples after the last whole window
+    of the edit keep that window's gain."""
+    win=480;b=len(under);sc=under.mean(axis=1);m=b//win
+    level=20*np.log10(np.maximum(1e-9,np.sqrt(np.mean(sc[:m*win].reshape(m,win)**2,axis=1))))
+    active=(level>d.get('threshold_db',-40)).astype(np.float32)
+    a=1-np.exp(-win/(48000*d.get('attack',.05)));r=1-np.exp(-win/(48000*d.get('release',.3)));env=np.zeros(m,dtype=np.float32);v=state[0]
+    for k in range(m):
+        v+=(a if active[k]>v else r)*(active[k]-v);env[k]=v
+    state[0]=v
+    g=10**(d.get('db',-10)*np.repeat(env,win)/20)
+    if len(g):state[1]=g[-1]
+    if b>m*win:
+        g=np.concatenate([g,np.full(b-m*win,np.float32(1) if state[1] is None else state[1],dtype=g.dtype)])
+    return g.astype(np.float32)
 
 
-def _convolve(x,ir):
-    """The first len(x) samples of x convolved with ir, by FFT overlap-add (memory stays bounded on long mixes)."""
-    n,m=len(x),len(ir)
-    block=max(1<<16,1<<int(np.ceil(np.log2(m))));size=1<<int(np.ceil(np.log2(block+m-1)))
-    H=np.fft.rfft(ir,size);out=np.zeros(n+size)
-    for s in range(0,n,block):
-        out[s:s+size]+=np.fft.irfft(np.fft.rfft(x[s:s+block],size)*H,size)
-    return out[:n]
+class _Convolver:
+    """FFT overlap-add convolution of a stereo signal that arrives in pieces: blocks of max(65536, the impulse
+    response's length rounded up to a power of two) on one grid from the first sample, so the output does not depend
+    on how the input was split and memory stays bounded however long the signal. A block of output is ready once its
+    input block is complete (or the input has finished)."""
+    def __init__(self,ir):
+        m=len(ir);self.block=max(1<<16,1<<int(np.ceil(np.log2(m))));self.size=1<<int(np.ceil(np.log2(self.block+m-1)))
+        self.spectra=[np.fft.rfft(ir[:,c],self.size) for c in (0,1)];self.sums=[np.zeros(self.size) for _ in (0,1)]
+        self.inbox=[];self.waiting=0;self.done=deque();self.ready=0
+    def push(self,x):
+        self.inbox.append(x);self.waiting+=len(x)
+        while self.waiting>=self.block:self._run(self.block)
+    def finish(self):
+        if self.waiting:self._run(self.waiting)
+    def _run(self,k):
+        x=np.concatenate(self.inbox) if len(self.inbox)>1 else self.inbox[0];piece,rest=x[:k],x[k:]
+        self.inbox=[rest] if len(rest) else [];self.waiting=len(rest);out=[]
+        for c in (0,1):
+            self.sums[c]+=np.fft.irfft(np.fft.rfft(piece[:,c],self.size)*self.spectra[c],self.size)
+            out.append(self.sums[c][:k].copy());self.sums[c]=np.concatenate([self.sums[c][self.block:],np.zeros(self.block)])
+        self.done.append(np.stack(out,1).astype(np.float32));self.ready+=k
+    def take(self,k):
+        parts=[]
+        while k:
+            a=self.done[0]
+            if len(a)<=k:parts.append(self.done.popleft());k-=len(a);self.ready-=len(a)
+            else:parts.append(a[:k]);self.done[0]=a[k:];self.ready-=k;k=0
+        return np.concatenate(parts) if len(parts)>1 else parts[0]
+
+
+def _blocks(audio,duration,plan,returns=True):
+    """The sample mix one block at a time (BLOCK samples): yields (tracks, wets), where tracks[k] is plan[k]'s (b, 2)
+    float32 samples at their place with keyframed volume, pan and ducking applied, and wets is [(bus name, (b, 2) wet
+    signal, role)] for every bus with a send. A send takes the track after its volume, pan, fades and ducking
+    (post-fader); a bus's role is its `role`, else the one role all its senders share, else 'other'.
+
+    Memory stays bounded however long the edit: each track is decoded by its own ffmpeg and read a block at a time,
+    and a bus holds about one convolution block. Every step works per sample, per 10 ms window or on the bus's own
+    block grid, so the samples are the same, bit for bit, as processing whole tracks at once."""
+    n=round(duration*48000);ducks=audio.get('duck',[]);buses=[]
+    if returns:
+        for name,b in (audio.get('buses') or {}).items():
+            senders=[(k,p['track']['sends'][name]) for k,p in enumerate(plan) if name in p['track'].get('sends',{})]
+            if not senders:continue
+            roles={plan[k]['track'].get('role','other') for k,_level in senders}
+            buses.append((name,senders,b.get('role',roles.pop() if len(roles)==1 else 'other'),_Convolver(bus_response(b))))
+    with ExitStack() as stack:
+        streams=[stack.enter_context(_Stream(['ffmpeg','-nostdin','-v','error','-i',str(p['path']),'-af',
+                                              ','.join(_track_chain(p)+[f'apad=whole_len={n}',f'atrim=end_sample={n}']),
+                                              '-ar','48000','-ac','2','-f','f32le','-'],2)) for p in plan]
+        states=[[0.0,None] for _ in ducks];waiting=deque()
+        for start in range(0,n,BLOCK):
+            b=min(BLOCK,n-start);signals=[]
+            for p,s in zip(plan,streams):
+                x=s.read(b);x=np.pad(x,((0,b-len(x)),(0,0)));t=p['track']
+                if _keyed(t):
+                    volume=_curve(t.get('volume',1),p['at'],b,1,start);pan=_curve(t.get('pan',0),p['at'],b,0,start)
+                    x=x*np.stack([np.minimum(1,1-pan),np.minimum(1,1+pan)],1)*volume[:,None]
+                signals.append(x.astype(np.float32))
+            gains=[None]*len(plan)
+            for d,state in zip(ducks,states):
+                g=_duck_block(signals[d['under']],d,state);k=d['track']
+                gains[k]=np.minimum(np.ones(b,dtype=np.float32) if gains[k] is None else gains[k],g)
+            tracks=[s if g is None else s*g[:,None] for s,g in zip(signals,gains)]
+            if not buses:
+                yield tracks,[];continue
+            for _name,senders,_role,convolver in buses:
+                convolver.push(sum(tracks[k]*level for k,level in senders).astype(np.float64))
+                if start+b>=n:convolver.finish()
+            waiting.append(tracks)
+            while waiting and all(c.ready>=len(waiting[0][0]) for *_rest,c in buses):
+                tracks=waiting.popleft()
+                yield tracks,[(name,c.take(len(tracks[0])),role) for name,_senders,role,c in buses]
 
 
 def _lowpass(size,damping,taps=1):
@@ -336,22 +446,6 @@ def bus_response(b):
     return np.stack([ir,ir],1)*g
 
 
-def _returns(audio,signals,plan):
-    """[(bus name, (n, 2) wet signal, role)] for every bus with a send. A send takes the track after its volume, pan,
-    fades and ducking (post-fader). The return's role is the bus's `role`, else the one role all its senders share,
-    else 'other'."""
-    out=[]
-    for name,b in (audio.get('buses') or {}).items():
-        senders=[(k,p['track']['sends'][name]) for k,p in enumerate(plan) if name in p['track'].get('sends',{})]
-        if not senders:continue
-        feed=sum(signals[k]*level for k,level in senders).astype(np.float64)
-        ir=bus_response(b)
-        wet=np.stack([_convolve(feed[:,c],ir[:,c]) for c in (0,1)],1).astype(np.float32)
-        roles={plan[k]['track'].get('role','other') for k,_level in senders}
-        out.append((name,wet,b.get('role',roles.pop() if len(roles)==1 else 'other')))
-    return out
-
-
 def bus_settings(b):
     """The bus as rendered: its own values with the defaults filled in."""
     keys=('type','return_db','damping',*BUS_TYPES[b['type']].split())
@@ -363,21 +457,26 @@ def _sends(audio,plan):
     return any(p['track'].get('sends') for p in plan) and bool(audio.get('buses'))
 
 
-def _write(samples,target,limiter=False):
+def _encode(raw,target,limiter=False):
+    """Encode raw stereo f32le samples (written block by block) to the WAV `target`, then remove the raw file."""
     from .render import run
-    tmp=Path(str(target)+'.mix.f32')
-    tmp.write_bytes(np.ascontiguousarray(samples,dtype='<f4').tobytes())
     af=['alimiter=limit=0.95:level=0:latency=1'] if limiter else ['anull']
-    run(['ffmpeg','-v','error','-f','f32le','-ar','48000','-ac','2','-i',tmp,'-af',','.join(af),'-c:a','pcm_f32le',target]);tmp.unlink()
+    try:run(['ffmpeg','-v','error','-f','f32le','-ar','48000','-ac','2','-i',raw,'-af',','.join(af),'-c:a','pcm_f32le',target])
+    finally:raw.unlink(missing_ok=True)
 
 
 def _sample_mix(audio,target,duration,plan):
     """Mixes that need the samples: ducking (audit F-AUD-005; while the `under` track's level is above threshold_db the
-    `track` is lowered by `db`, with attack/release smoothing) and keyframed volume or pan. Summed, then gain and the
-    optional limiter."""
-    tracks=_signals(audio,duration,plan)
-    returns=[wet for _name,wet,_role in _returns(audio,tracks,plan)]
-    _write((sum(tracks)+sum(returns))*audio.get('gain',1),target,audio.get('limiter'))
+    `track` is lowered by `db`, with attack/release smoothing), keyframed volume or pan, and bus sends. Summed, then
+    gain and the optional limiter; written a block at a time."""
+    raw=Path(str(target)+'.mix.f32')
+    try:
+        with open(raw,'wb') as out:
+            for tracks,wets in _blocks(audio,duration,plan):
+                out.write(np.ascontiguousarray((sum(tracks)+sum(w for _n,w,_r in wets))*audio.get('gain',1),dtype='<f4').tobytes())
+    except BaseException:
+        raw.unlink(missing_ok=True);raise
+    _encode(raw,target,audio.get('limiter'))
 
 
 def stems(audio,root:Path,folder:Path,duration:float)->dict:
@@ -385,17 +484,27 @@ def stems(audio,root:Path,folder:Path,duration:float)->dict:
     ducking and audio.gain applied, before the limiter and loudness normalisation, so the stems sum to the mix before
     mastering."""
     audio=expanded(audio,root);plan=plan_tracks(audio,root,duration)
-    tracks=_signals(audio,duration,plan);folder.mkdir(parents=True,exist_ok=True);out={}
-    returns=_returns(audio,tracks,plan)
+    folder.mkdir(parents=True,exist_ok=True);out={}
     import hashlib
-    roles=[p['track'].get('role','other') for p in plan]
+    roles=[p['track'].get('role','other') for p in plan];files={};bus_roles={}
+    try:
+        with ExitStack() as stack:
+            for tracks,wets in _blocks(audio,duration,plan):   # one pass writes every role's samples, a block at a time
+                bus_roles={n:r for n,_wet,r in wets}
+                for role in ROLES:
+                    members=[s for s,r in zip(tracks,roles) if r==role]+[wet for _n,wet,r in wets if r==role]
+                    if not members:continue
+                    if role not in files:files[role]=stack.enter_context(open(folder/f'{role}.wav.mix.f32','wb'))
+                    files[role].write(np.ascontiguousarray(sum(members)*audio.get('gain',1),dtype='<f4').tobytes())
+    except BaseException:
+        for role in files:(folder/f'{role}.wav.mix.f32').unlink(missing_ok=True)
+        raise
     for role in ROLES:
-        members=[s for s,r in zip(tracks,roles) if r==role]+[wet for _n,wet,r in returns if r==role]
-        if not members:continue
-        path=folder/f'{role}.wav';_write(sum(members)*audio.get('gain',1),path)
+        if role not in files:continue
+        path=folder/f'{role}.wav';_encode(folder/f'{role}.wav.mix.f32',path)
         out[role]={'path':f'stems/{path.name}','tracks':[k for k,r in enumerate(roles) if r==role],
                    'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
-        buses=[n for n,_wet,r in returns if r==role]
+        buses=[n for n,r in bus_roles.items() if r==role]
         if buses:out[role]['buses']=buses
     return out
 
@@ -405,8 +514,7 @@ def _render_mix(audio,root,target,duration,plan):
     if audio.get('duck') or any(_keyed(p['track']) for p in plan) or _sends(audio,plan):
         _sample_mix(audio,target,duration,plan)
         placements=[{'src':p['src'],'source_start':p['start'],'output_start':p['at'],'output_duration':p['span'],'speed':p['speed']} for p in plan]
-        result=subprocess.run(['ffmpeg','-v','error','-i',str(target),'-f','f32le','-'],capture_output=True,check=True,stdin=subprocess.DEVNULL)
-        samples=np.frombuffer(result.stdout,dtype='<f4');return placements,float(np.max(np.abs(samples),initial=0)),len(samples)//2
+        return (placements,*_file_peak(target))
     args=['ffmpeg','-v','error'];filters=[];labels=[];placements=[]
     for i,p in enumerate(plan):
         args+=['-i',p['path']]
@@ -421,9 +529,7 @@ def _render_mix(audio,root,target,duration,plan):
     tail+=f',apad=whole_len={sample_count},atrim=end_sample={sample_count}[mix]'
     filters.append(''.join(labels)+tail)
     run(args+['-filter_complex',';'.join(filters),'-map','[mix]','-ar','48000','-t',str(duration),'-c:a','pcm_f32le',target])
-    result=subprocess.run(['ffmpeg','-v','error','-i',str(target),'-f','f32le','-'],capture_output=True,check=True,stdin=subprocess.DEVNULL)
-    samples=np.frombuffer(result.stdout,dtype='<f4');peak=float(np.max(np.abs(samples),initial=0))
-    return placements,peak,len(samples)//2
+    return (placements,*_file_peak(target))   # the peak is measured a block at a time, never the whole mix in memory
 
 
 def measure_loudness(path,target=None):
@@ -460,8 +566,7 @@ def mix(audio,root:Path,target:Path,duration:float):
     loudness=None
     if audio.get('loudness'):
         loudness=_normalise(target,audio['loudness'])
-        result=subprocess.run(['ffmpeg','-v','error','-i',str(target),'-f','f32le','-'],capture_output=True,check=True,stdin=subprocess.DEVNULL)
-        samples=np.frombuffer(result.stdout,dtype='<f4');peak=float(np.max(np.abs(samples),initial=0))
+        peak=_file_peak(target)[0]
     receipt={'peak':peak,'sample_frames':frames,'sample_rate':48000,'duration':duration,'placements':placements,'limiter':audio.get('limiter',False),
              'loudness':loudness,'duck':audio.get('duck'),'cues':cues}
     if _sends(audio,plan):

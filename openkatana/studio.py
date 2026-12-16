@@ -1,4 +1,5 @@
 """Loopback-only editor. Background work uses isolated CLI child processes."""
+import contextlib
 import json
 import os
 import re
@@ -15,6 +16,14 @@ from urllib.parse import urlsplit,unquote,parse_qs
 from .render import Handler,write_json
 from .contracts import local_path,ContractError
 from . import projects
+
+def project_api(project):
+    """The agent tools for this Studio's project, whatever its folder is called: Studio opens any folder, while a tool's
+    project_id must be a simple name inside the workspace."""
+    from .agent_api import AgentAPI
+    class Here(AgentAPI):
+        def _project(self,project_id):return project
+    return Here(project.parent)
 
 class Studio(Handler):
     def host_ok(self):return self.headers.get('Host')==f'127.0.0.1:{self.server.server_port}'
@@ -52,6 +61,9 @@ class Studio(Handler):
                 except ContractError as e:value['timeline_error']=str(e)
             return self.json(value)
         if route=='/api/events':return self.events()
+        if route=='/api/review-checks':   # strict review mode's open checks; Studio shows them and runs those it can
+            from .gates import checklist,load
+            return self.json({'strict':load(self.project)['strict'],'missing':checklist(self.project,projects.state(self.project))})
         if route=='/api/history':return self.history(parse_qs(urlsplit(self.path).query).get('revision',[None])[0])
         if route=='/api/transcripts':   # words files from transcribe_audio, newest first
             found=[]
@@ -91,18 +103,19 @@ class Studio(Handler):
     def events(self):
         """Server-sent events: one 'change' event naming what changed (project, jobs, comments) whenever the files
         behind them change, checked every 0.4 s, and a comment line every 15 s to keep the connection open. A stream
-        ends after 10 minutes; the browser's EventSource reconnects by itself. Reads only."""
+        ends after 10 minutes, or as soon as the server shuts down (closing it waits for every open stream); the browser's
+        EventSource reconnects by itself. Reads only."""
         self.send_response(200);self.send_header('Content-Type','text/event-stream');self.send_header('Cache-Control','no-store');self.end_headers()
-        last=None;beat=started=time.monotonic()
+        last=None;beat=started=time.monotonic();stopping=getattr(self.server,'stopping',None) or threading.Event()
         try:
-            while time.monotonic()-started<600:
+            while time.monotonic()-started<600 and not stopping.is_set():
                 now=self.signature()
                 if now!=last:
                     changed={k:last is None or now[k]!=last[k] for k in now};last=now;beat=time.monotonic()
                     self.wfile.write(b'event: change\ndata: '+json.dumps(changed).encode()+b'\n\n');self.wfile.flush()
                 elif time.monotonic()-beat>=15:
                     beat=time.monotonic();self.wfile.write(b': live\n\n');self.wfile.flush()
-                time.sleep(.4)
+                stopping.wait(.4)
         except (OSError,ValueError):pass   # the browser went away
     def history(self,revision):
         """The saved versions Studio can load back: each save keeps the timeline it replaced in history/<revision>.json.
@@ -117,6 +130,28 @@ class Studio(Handler):
             return self.json({'error':'Unknown saved version'},404)
         from .render import read_json
         return self.json({'revision':revision,'timeline':read_json(folder/(revision+'.json'))})
+    def review_check(self,body):
+        """Run one of strict review mode's checks from Studio, with the tool an agent uses, so the check is recorded the
+        same way: 'inspect' shows frames across a timeline clip's source (preview_source), 'preview' renders frames
+        across the saved timeline (preview_timeline). Nothing is skipped or marked done without the frames being made;
+        the response carries them for Studio to show, and the checks still open."""
+        from .gates import checklist
+        state=projects.state(self.project);api=project_api(self.project);kind=body.get('kind')
+        if kind=='preview':
+            if not state.get('timeline'):raise ContractError('Save a timeline first')
+            from .native import normalize
+            frames=normalize(state['timeline'],self.project)['canvas']['frames']
+            result=api.preview_timeline(self.project.name,sorted({round(i*(frames-1)/5) for i in range(6)}))
+        elif kind=='inspect':
+            asset=next((a for a in state['assets'] if a['id']==body.get('asset') and 'clip' in a),None)
+            if asset is None:raise ContractError('asset: an imported clip or image of this project')
+            clip=asset['clip'];duration=clip['n']/clip['fps'] if clip.get('n',1)>1 else 0
+            result=api.preview_source(self.project.name,str(local_path(self.project,asset['path'])),_spread(duration) if duration else [0])
+        else:raise ContractError('kind: inspect or preview')
+        root=self.project.resolve()
+        return {'frames':result.get('frames'),'warnings':result.get('warnings',[]),
+                'images':['/project/'+Path(p).resolve().relative_to(root).as_posix() for p in result['preview_images']],
+                'missing':checklist(self.project,projects.state(self.project))}
     def do_POST(self):
         origin=self.headers.get('Origin');expected=f'http://127.0.0.1:{self.server.server_port}'
         if not self.host_ok() or origin not in (None,expected):return self.json({'error':'Invalid origin'},403)
@@ -125,7 +160,10 @@ class Studio(Handler):
             size=int(self.headers.get('Content-Length',0))
             if not 0<size<=96*1024*1024:raise ContractError('Request too large; import large media with the CLI')
             body=json.loads(self.rfile.read(size));route=urlsplit(self.path).path
-            with self.server.mutation_lock:
+            # Previews and proxies save nothing to the project; they may render comps or make proxies for minutes, which
+            # their own cache locks guard, so saves and other requests are not held up behind them.
+            guard=contextlib.nullcontext() if route in ('/api/normalize','/api/proxies','/api/review-check') else self.server.mutation_lock
+            with guard:
                 if route=='/api/save':result=projects.save(self.project,body['timeline'],body.get('revision'))
                 elif route=='/api/normalize':   # the canonical form of a draft, for the preview; saves nothing
                     from .native import normalize
@@ -190,18 +228,31 @@ class Studio(Handler):
                     _drawn,missing=apply(canonical,self.project,build=True)
                     result={'clips':sum(1 for c in canonical.get('clips',{}).values() if needed(c) and not c.get('mask_dir')),'missing':missing}
                 elif route=='/api/transcript-edit':   # the same tool agents use; returns a proposal, never saves
-                    from .agent_api import AgentAPI
                     options={k:body[k] for k in ('text','remove_fillers','max_gap') if body.get(k) is not None}
-                    result=AgentAPI(self.project.parent).transcript_edit(self.project.name,body.get('words'),body.get('asset'),**options)
+                    result=project_api(self.project).transcript_edit(self.project.name,body.get('words'),body.get('asset'),**options)
+                elif route=='/api/review-check':result=self.review_check(body)
                 elif route=='/api/review':result=projects.review(self.project,local_path(self.project,'.openkatana/jobs/'+body['job_id']),body['decision'],body.get('notes',''))
                 else:return self.json({'error':'Unknown endpoint'},404)
             return self.json(result)
         except Exception as e:return self.json({'error':str(e)},400)
 
+def _spread(duration,count=6):
+    """`count` times spread evenly over a source, each in the middle of its stretch."""
+    return [round((i+.5)*duration/count,3) for i in range(count)]
+
+class StudioServer(LocalHTTPServer):
+    """The loopback Studio server. Shutting it down also ends open event streams, which closing it waits for."""
+    def __init__(self,address,project):
+        super().__init__(address,partial(Studio,project=project))
+        self.mutation_lock=threading.Lock();self.stopping=threading.Event()
+    def shutdown(self):
+        self.stopping.set();super().shutdown()
+    def server_close(self):
+        self.stopping.set();super().server_close()
+
 def serve(root,port=0):
     root=root.resolve();projects.state(root)
-    server=LocalHTTPServer(('127.0.0.1',port),partial(Studio,project=root))
-    server.mutation_lock=threading.Lock()
+    server=StudioServer(('127.0.0.1',port),root)
     print(json.dumps({'studio':f'http://127.0.0.1:{server.server_port}','project':str(root)}),flush=True)
     try:server.serve_forever()
     finally:server.server_close()

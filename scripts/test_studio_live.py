@@ -136,6 +136,13 @@ def main():
             page.screenshot(path=str(root/'studio.png'),full_page=True)
             set_strict(root,True)   # Studio's Render button runs the same review checks as start_render
             page.locator('#render').click();wait(page,"document.getElementById('status').textContent.includes('Strict review mode')")
+            wait(page,"document.getElementById('reviewChecks').open&&document.querySelectorAll('#reviewList button').length>0")
+            while page.locator('#reviewList button').count():   # Studio runs the source and preview checks itself
+                before=page.locator('#reviewList li').count();page.locator('#reviewList button').first.click()
+                wait(page,f"document.querySelectorAll('#reviewList li').length<{before}",timeout=90000)
+            wait(page,"document.getElementById('reviewCount').textContent==='all done'")
+            wait(page,"[...document.querySelectorAll('#reviewFrames img')].every(i=>i.complete&&i.naturalWidth>0)")
+            page.locator('#reviewChecks').scroll_into_view_if_needed();page.screenshot(path=str(root/'studio-review-checks.png'))
             set_strict(root,False)
             page.locator('#renderSettings>summary').click()   # the settings reach the job; the job list shows them
             page.select_option('#renderWorkers','2');page.select_option('#renderStream','on');page.select_option('#renderEncoder','libx264')
@@ -285,7 +292,7 @@ def main():
         job=json.loads(next((root/'.openkatana/jobs').glob('*/job.json')).read_text());receipt=json.loads((root/'.openkatana/jobs'/job['id']/'render/receipt.json').read_text());assert receipt['ok']
         assert job['render']=={'workers':2,'stream':True,'gpu':False,'encoder':'libx264'},job['render']
         assert (receipt['render_settings']['workers'],receipt['render_settings']['stream'])==(2,True),receipt['render_settings']
-        write_json(root/'result.json',{'passed':True,'native_syntax_kept':True,'soundtrack_keeps_other_tracks':True,'json_draft_kept':True,'studio_render_strict_checks':True,'studio_render_settings':True,'studio_diagnostic_overlays':True,'studio_sticker_handles':True,'studio_timeline_lanes':True,'studio_effect_inspector':True,'browser_errors':errors,'import_plan_edit_save_render':True,'onboarding_and_tool_discovery':True,'setup_clipboard':True,'fixed_guide_toolbar_and_clipboard':True,'guide_download_content_and_filename':True,'keyboard_tool_cards':True,'guided_studio':True,'local_mcp_setup_guide':True,'dismissible_notifications':True,'tool_count':len(TOOLS),'external_agent_sync':True,'unsaved_human_edit_protected':True,'mobile_views_without_overflow':True,'stale_save_rejected':True,'cross_origin_write_rejected':True,'render_frames':receipt['frames'],'human_visual_approval':False})
+        write_json(root/'result.json',{'passed':True,'native_syntax_kept':True,'soundtrack_keeps_other_tracks':True,'json_draft_kept':True,'studio_render_strict_checks':True,'studio_review_checks_run':True,'studio_render_settings':True,'studio_diagnostic_overlays':True,'studio_sticker_handles':True,'studio_timeline_lanes':True,'studio_effect_inspector':True,'browser_errors':errors,'import_plan_edit_save_render':True,'onboarding_and_tool_discovery':True,'setup_clipboard':True,'fixed_guide_toolbar_and_clipboard':True,'guide_download_content_and_filename':True,'keyboard_tool_cards':True,'guided_studio':True,'local_mcp_setup_guide':True,'dismissible_notifications':True,'tool_count':len(TOOLS),'external_agent_sync':True,'unsaved_human_edit_protected':True,'mobile_views_without_overflow':True,'stale_save_rejected':True,'cross_origin_write_rejected':True,'render_frames':receipt['frames'],'human_visual_approval':False})
         print((root/'result.json').read_text())
     finally:
         proc.terminate()

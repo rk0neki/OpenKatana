@@ -81,7 +81,7 @@ def check(edit):
 
 def _samples(edit, root, source):
     """(n,) mono samples at 48 kHz over the edit: the mix before limiter and loudness, or one placed track."""
-    from .audio import _signals, expanded, plan_tracks
+    from .audio import _blocks, expanded, plan_tracks
     from .contracts import local_path
     import subprocess
     c = edit['canvas']; duration = c['frames'] / c['fps']; n = round(duration * RATE); audio = edit['audio']
@@ -94,9 +94,10 @@ def _samples(edit, root, source):
     full = expanded(audio, root); plan = plan_tracks(full, root, duration)
     if source != 'mix':
         plan = plan[source:source + 1]
-    tracks = _signals({**full, 'duck': [] if source != 'mix' else full.get('duck', [])}, duration, plan)
-    mixed = sum(tracks) * (audio.get('gain', 1) if source == 'mix' else 1)
-    return mixed.mean(axis=1)
+    gain = audio.get('gain', 1) if source == 'mix' else 1   # one mono signal is kept, never every track in stereo
+    parts = [(sum(tracks) * gain).mean(axis=1) for tracks, _wets in
+             _blocks({**full, 'duck': [] if source != 'mix' else full.get('duck', [])}, duration, plan, returns=False)]
+    return np.concatenate(parts)
 
 
 def envelope(x, fps, frames, band='full', attack=.01, release=.15, threshold=0):

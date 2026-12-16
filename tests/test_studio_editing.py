@@ -27,8 +27,7 @@ def _browser():
 class StudioCase(unittest.TestCase):
     def setUp(self):
         from openkatana import projects
-        from openkatana.http_runtime import LocalHTTPServer
-        from openkatana.studio import Studio
+        from openkatana.studio import StudioServer
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name); self.root = base / 'p'
         projects.create(self.root, 'editing')
@@ -41,14 +40,18 @@ class StudioCase(unittest.TestCase):
                              'pos': [.5, .5], 'size': 60, 'fill': '#ffffff', 'render_style': 'explicit', 'shadow': False}]
         self.first = projects.save(self.root, timeline, None)['revision']
         env = mock.patch.dict(os.environ, CLEAN_ENV); env.start(); self.addCleanup(env.stop)
-        self.server = LocalHTTPServer(('127.0.0.1', 0), partial(Studio, project=self.root.resolve()))
-        self.server.mutation_lock = threading.Lock()
+        self.server = StudioServer(('127.0.0.1', 0), self.root.resolve())
         thread = threading.Thread(target=self.server.serve_forever, daemon=True); thread.start()
         self.addCleanup(lambda: (self.server.shutdown(), self.server.server_close(), thread.join(5)))
         self.address = f'http://127.0.0.1:{self.server.server_port}'
 
     def get(self, route):
         with urllib.request.urlopen(self.address + route, timeout=10) as r:
+            return json.loads(r.read())
+
+    def post(self, route, body, timeout=60):
+        request = urllib.request.Request(self.address + route, json.dumps(body).encode(), {'Content-Type': 'application/json'})
+        with urllib.request.urlopen(request, timeout=timeout) as r:
             return json.loads(r.read())
 
 
@@ -74,6 +77,53 @@ class StudioServerTests(StudioCase):
         self.assertEqual(event(), {'project': True, 'jobs': False, 'comments': False})
         (self.root / 'comments.json').write_text('[]')
         self.assertEqual(event(), {'project': False, 'jobs': False, 'comments': True})
+
+    def test_closing_the_server_ends_an_open_event_stream(self):
+        """server_close() waits for every handler thread, so an open stream must end when the server shuts down,
+        not at its next heartbeat or after its 10 minutes."""
+        response = urllib.request.urlopen(self.address + '/api/events', timeout=10); self.addCleanup(response.close)
+        response.readline()   # the stream is open
+        started = time.monotonic(); self.server.shutdown(); self.server.server_close()
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_a_save_is_not_held_up_by_a_proxy_build(self):
+        """Making proxies (or rendering comps for a preview) can take minutes and saves nothing, so it runs beside
+        Studio's save lock, guarded by its own cache lock."""
+        from openkatana import projects
+        building, finish = threading.Event(), threading.Event()
+        def slow(edit, root, build=False, **_):
+            building.set(); finish.wait(10); return edit, []
+        post = lambda route, body: self.post(route, body, timeout=10)
+        state = projects.state(self.root)
+        with mock.patch('openkatana.proxies.apply', side_effect=slow):
+            worker = threading.Thread(target=post, args=('/api/proxies', {'timeline': state['timeline']})); worker.start()
+            self.addCleanup(lambda: (finish.set(), worker.join(10)))
+            self.assertTrue(building.wait(10))
+            saved = post('/api/save', {'timeline': state['timeline'] | {'text': []}, 'revision': state['revision']})
+            self.assertNotEqual(saved['revision'], state['revision'])
+            finish.set(); worker.join(10)
+
+    def test_review_checks_are_listed_and_run_never_skipped(self):
+        """Studio shows strict review mode's open checks and runs the source and preview checks with the agent tools,
+        so they are recorded the same way. It cannot mark a check done without making its frames, or turn strict off."""
+        import urllib.error
+        from openkatana import gates, projects
+        self.assertEqual(self.get('/api/review-checks'), {'strict': False, 'missing': []})
+        gates.set_strict(self.root, True)
+        checks = self.get('/api/review-checks')
+        self.assertTrue(checks['strict']); self.assertEqual([c['kind'] for c in checks['missing']], ['inspect', 'preview'])
+        asset = projects.state(self.root)['assets'][0]['id']; self.assertEqual(checks['missing'][0]['asset'], asset)
+        for bad in ({'kind': 'skip'}, {'kind': 'inspect', 'asset': 'nope'}, {'kind': 'strict', 'strict': False}):
+            with self.subTest(bad=bad), self.assertRaises(urllib.error.HTTPError) as caught:
+                self.post('/api/review-check', bad)
+            self.assertEqual(caught.exception.code, 400)
+        self.assertEqual(len(gates.missing(self.root, projects.state(self.root))), 2, 'a refused request marks nothing done')
+        done = self.post('/api/review-check', {'kind': 'inspect', 'asset': asset})
+        self.assertEqual([c['kind'] for c in done['missing']], ['preview'])
+        self.assertEqual(len(done['images']), 1)
+        with urllib.request.urlopen(self.address + done['images'][0], timeout=10) as r:
+            self.assertEqual(r.headers['Content-Type'], 'image/png'); self.assertGreater(len(r.read()), 100)
+        self.assertTrue(gates.load(self.root)['strict'], 'Studio never turns strict review mode off')
 
     def test_saved_versions_are_listed_and_read_but_never_written(self):
         from openkatana import projects
@@ -116,6 +166,21 @@ class StudioBrowserTests(StudioCase):
             if time.monotonic() > end:
                 self.fail(f'timed out waiting for {expression}; page errors: {self.errors}')
             time.sleep(.05)
+
+    def test_the_review_checks_panel_runs_the_checks_render_waits_for(self):
+        from openkatana import gates, projects
+        gates.set_strict(self.root, True)
+        self.js("document.getElementById('render').click()")
+        self.until("document.getElementById('reviewChecks').open && document.querySelectorAll('#reviewList li').length === 2")
+        self.assertIn('Strict review mode', self.js("document.getElementById('status').textContent"))
+        self.js("document.querySelector('#reviewList button').click()")   # look at the source
+        self.until("document.querySelectorAll('#reviewList li').length === 1 && document.querySelectorAll('#reviewFrames img').length === 1", 30)
+        self.js("document.querySelector('#reviewList button').click()")   # preview the saved version
+        self.until("document.getElementById('reviewCount').textContent === 'all done'", 90)
+        self.until("[...document.querySelectorAll('#reviewFrames img')].every(i => i.complete && i.naturalWidth === 640)")
+        self.assertEqual(self.js("document.querySelectorAll('#reviewFrames img').length"), 6)
+        self.assertEqual(gates.missing(self.root, projects.state(self.root)), [])
+        self.assertTrue(gates.load(self.root)['strict']); self.assertEqual(self.errors, [])
 
     def test_undo_and_redo_follow_a_shot_change(self):
         self.assertTrue(self.js("document.getElementById('undo').disabled"))

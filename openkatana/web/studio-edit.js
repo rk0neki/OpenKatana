@@ -74,6 +74,60 @@
   }
   if (window.OPENKATANA_HOSTED) $('versions').hidden = true;   // the hosted server keeps no saved versions to browse
 
+  // ---- Review checks: with strict review mode on, Render waits for every check gates.checklist lists. Studio runs the
+  // two it can, frames across a clip's source and frames across the saved version, with the tools an agent uses
+  // (preview_source, preview_timeline), so they are recorded the same way, and shows the frames it made. The other
+  // checks are listed with the agent tool that does them. Nothing here turns strict mode off or skips a check.
+  const RUNS = {inspect: 'Look at the source', preview: 'Preview the saved version'};
+  function reviewFrames(images, caption) {
+    const box = $('reviewFrames'), note = document.createElement('p');
+    note.className = 'micro'; note.textContent = caption; box.replaceChildren(note);
+    for (const src of images) {
+      const img = document.createElement('img'); img.src = src; img.alt = caption; box.append(img);
+    }
+  }
+  async function reviewChecks(data) {
+    data = data ?? await api('review-checks');
+    const box = $('reviewList'), open = data.missing, shown = new Set();
+    box.replaceChildren();
+    $('reviewCount').textContent = !data.strict ? 'off' : open.length ? `${open.length} open` : 'all done';
+    $('reviewIntro').textContent = !data.strict
+      ? 'Strict review mode is off for this project, so a render needs no review checks. An agent turns it on with set_review_policy.'
+      : open.length ? 'Strict review mode is on: Render waits until every check below is done. Studio does the source and preview checks itself and shows the frames; the rest need the agent tool named.'
+        : 'Every review check is done for the saved version. Render is allowed.';
+    for (const check of open) {
+      if (check.kind === 'inspect' && shown.has(check.asset)) continue;   // one source used by several clips
+      shown.add(check.asset);
+      const li = document.createElement('li'), label = document.createElement('span');
+      label.textContent = check.text; li.append(label);
+      if (RUNS[check.kind]) {
+        const run = document.createElement('button');
+        run.className = 'text-button'; run.textContent = RUNS[check.kind];
+        run.onclick = async () => {
+          if (check.kind === 'preview' && dirty) { status('Save your changes first: this check previews the saved version.', true); return; }
+          const all = [...box.querySelectorAll('button')];
+          all.forEach(b => { b.disabled = true; });
+          status(check.kind === 'preview' ? 'Rendering frames across the saved version…' : 'Making frames across the source…');
+          try {
+            const r = await api('review-check', {kind: check.kind, asset: check.asset});
+            reviewFrames(r.images, check.kind === 'preview' ? `Frames ${r.frames.join(', ')} of the saved version` : `Frames across the source of clip ${check.clip}`);
+            await reviewChecks({strict: true, missing: r.missing});
+            status('Check recorded. Look over the frames under Review checks.');
+          } catch (e) { all.forEach(b => { b.disabled = false; }); status(e.message, true); }
+        };
+        li.append(run);
+      }
+      box.append(li);
+    }
+  }
+  window.showReviewChecks = () => {
+    if (window.OPENKATANA_HOSTED) return;
+    $('reviewChecks').open = true; reviewChecks().catch(e => status(e.message, true));
+  };
+  if (window.OPENKATANA_HOSTED) $('reviewChecks').hidden = true;   // the hosted server runs its own checks
+  $('reviewChecks').addEventListener('toggle', () => { if ($('reviewChecks').open) reviewChecks().catch(e => status(e.message, true)); });
+  document.addEventListener('project-loaded', () => { if ($('reviewChecks').open) reviewChecks().catch(() => {}); });
+
   // ---- Edit by transcript: the person edits the words; the server matches them to the recording (transcript_edit)
   // and the cut comes back as an unsaved edit, so Undo goes back and Save keeps it.
   const tx = {asset: $('transcriptAsset'), words: $('transcriptWords'), text: $('transcriptText'), report: $('transcriptReport')};

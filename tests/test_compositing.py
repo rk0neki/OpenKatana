@@ -103,6 +103,31 @@ class ValidationTests(CompositingCase):
         with self.assertRaisesRegex(ContractError, r'comps/b\.json'):
             validate(self.edit([comp]), self.root)
 
+    def test_a_comp_needed_by_two_callers_at_once_is_rendered_once(self):
+        """Studio previews, the CLI and job workers share the comp cache: one renders a stale comp, the others wait
+        for it and use its frames instead of deleting the folder under it."""
+        import threading
+        import time
+        from unittest import mock
+        from openkatana.precomp import attach
+        (self.root / 'comps').mkdir()
+        (self.root / 'comps' / 'a.json').write_text(json.dumps(self.edit()))
+        calls = []
+        def fake(timeline, out, **_):
+            calls.append(out); time.sleep(.3)
+            (out / 'frames').mkdir(parents=True); (out / 'input-manifest.json').write_text(json.dumps({'timeline.json': ''}))
+        edit = validate(self.edit([{'type': 'comp', 'timeline': 'comps/a.json', 'f0': 0, 'f1': 1}]), self.root)
+        results, errors = [], []
+        def run():
+            try: results.append(attach(json.loads(json.dumps(edit)), self.root)[0])
+            except Exception as e: errors.append(e)
+        with mock.patch('openkatana.render.render', side_effect=fake):
+            threads = [threading.Thread(target=run) for _ in range(3)]
+            for t in threads: t.start()
+            for t in threads: t.join(20)
+        self.assertEqual(errors, []); self.assertEqual(len(calls), 1)
+        self.assertEqual(len({json.dumps(r, sort_keys=True) for r in results}), 1)
+
 
 @unittest.skipUnless(_chrome(), 'needs Chromium and FFmpeg')
 class RenderTests(CompositingCase):

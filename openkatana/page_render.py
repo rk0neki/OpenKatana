@@ -63,7 +63,7 @@ def in_parallel(n, job):
 def render_page(root, page, out, frames=None, fps=None, sample=5, workers=1):
     """`workers` browsers draw the frames (frame f goes to browser f mod workers). Each extra browser first draws one of
     the determinism sample frames and must match it, so a page that differs between browser sessions is refused."""
-    root = Path(root).resolve()
+    root = Path(root).resolve(); out = Path(out).resolve()   # both resolved: a short (8.3) or linked temp path still compares
     src = local_path(root, page)
     if src.suffix.lower() not in ('.html', '.htm') or not src.is_file():
         raise ContractError('page: an existing .html file inside the project')

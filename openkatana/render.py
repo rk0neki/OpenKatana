@@ -262,7 +262,7 @@ class FrameStream:
             return
         self.ended = True
         if self.process.poll() is None:
-            self.process.kill()
+            stop_process(self.process)
         self.process.wait()
         for handle in (self.process.stdin, self.process.stderr):
             try:
@@ -280,7 +280,31 @@ class FrameStream:
         partials = [self.picture, *([self.movie] if self.soundtrack else []),
                     *([self.master_picture, self.master_file] if self.master else [])]
         for partial in partials:
-            partial.unlink(missing_ok=True)
+            remove_file(partial)
+
+
+def stop_process(process):
+    """Kill a child process. On Windows its own children too: an ffmpeg.exe installed by a package manager can be a
+    shim (Chocolatey, Scoop) that runs the real FFmpeg as its child, and killing the shim alone leaves that one
+    running with the output file open."""
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/F', '/T', '/PID', str(process.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       stdin=subprocess.DEVNULL)
+    if process.poll() is None:
+        process.kill()
+
+
+def remove_file(path, wait=5.0):
+    """Delete a file if it exists. On Windows a file can stay in use for a moment after the process that wrote it was
+    stopped (a shim's child, a virus scanner reading the new file): retry for up to `wait` seconds."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            Path(path).unlink(missing_ok=True); return
+        except PermissionError:
+            if os.name != 'nt' or time.monotonic() >= deadline:
+                raise
+            time.sleep(.1)
 
 
 def encoder_problem(name: str, width: int = 256, height: int = 144) -> str | None:

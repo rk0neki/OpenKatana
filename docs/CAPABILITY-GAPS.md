@@ -28,8 +28,9 @@ text and model-workflow integration. The following limits remain explicit:
   need visual checks. Some semantic workflows require additional weights.
 - **Compositing:** a nested timeline (comp) is rendered once into a cache and played as a clip: its sound is not
   mixed, its picture is opaque, and changing it renders it again. Studio's first preview of a new or changed comp
-  waits for that render: about 30 s for two seconds of 1080p on the test laptop, with other edits held until it
-  ends. Later previews check the cache by file size and time. Transforms have no motion blur, and masks and
+  waits for that render: about 30 s for two seconds of 1080p on the test laptop. Saves are not held up meanwhile, and
+  another process that needs the same comp waits for that render instead of making its own. Later previews check
+  the cache by file size and time. Transforms have no motion blur, and masks and
   mattes work in canvas space. There is no 3D layer space beyond the WebGL and scene routes.
 - **Preview proxies:** clips are folders of frames, so a proxy is made by reading every frame once. There is no
   on-demand indexed decoding of video files, and renders always read the full frames.
@@ -44,6 +45,9 @@ text and model-workflow integration. The following limits remain explicit:
 - **Lyric captions:** lyrics take the timings of the transcription, matched by spelling. Where the recogniser heard
   little (dense singing, backing vocals), words are spread by length and flagged; there is no forced alignment to the
   audio itself.
+- **Audio memory:** the mix, stems, peak checks and denoise analysis read audio a second at a time. Audio-reactive
+  values still build one mono signal of the whole edit (about 690 MB for an hour), and beat and onset analysis
+  (`analyze_audio`) decodes the whole recording.
 - **Render queue memory:** the budget uses an estimate fitted on one Windows laptop with Chrome, not a measurement of
   the running job. It does not count GPU memory or stop a render that grows past it.
 - **Studio timeline:** the lanes roll cuts and trim or move titles and sticker events. They have no ripple edit, no

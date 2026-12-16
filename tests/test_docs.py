@@ -12,6 +12,14 @@ def read(rel):
 
 
 class DocLintTests(unittest.TestCase):
+    def test_every_doc_page_is_packaged(self):
+        """The wheel installs docs/*.md under share/openkatana/docs; each page must be listed in pyproject.toml."""
+        import tomllib
+        listed = set(tomllib.loads(read('pyproject.toml'))['tool']['setuptools']['data-files']['share/openkatana/docs'])
+        pages = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'docs').glob('*.md')}
+        self.assertEqual(sorted(pages - listed), [], 'add these pages to share/openkatana/docs in pyproject.toml')
+        self.assertEqual(sorted(p for p in listed if not (ROOT / p).is_file()), [], 'listed but missing')
+
     def test_tool_counts_match(self):
         from openkatana.agent_api import TOOLS
         for rel in ('README.md', 'docs/ROADMAP.md', 'docs/EDITOR_TOOLS.md', 'docs/VALIDATION.md', 'docs/AGENT_INTERFACE.md', 'docs/TOOLS.md',

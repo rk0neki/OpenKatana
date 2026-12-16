@@ -109,9 +109,10 @@ def status(root,job_id):
     process=target/'process.json'
     if job['state']=='running' and process.is_file():
         pid=read_json(process)['pid'];job['pid']=pid
-        if alive(pid) is False:job.update(state='interrupted',message='Worker exited without a completed receipt; this request is not automatically restarted')
         progress=target/'render/progress.json'
-        if (target/'queued.json').is_file():
+        if alive(pid) is False:   # a worker that died while queued leaves queued.json behind: it is interrupted, not queued
+            job.update(state='interrupted',message='Worker exited without a completed receipt; this request is not automatically restarted')
+        elif (target/'queued.json').is_file():
             try:
                 waiting=read_json(target/'queued.json')
                 job.update(state='queued',queue_position=waiting['position'])

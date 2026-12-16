@@ -106,7 +106,15 @@ class QueueTests(unittest.TestCase):
 
     def waiter(self, name, priority=0, limit=1, hold=.6, created='2026-12-15T10:00:00', budget=None, need=None):
         memory = [] if budget is None else [str(budget), str(need)]
-        return subprocess.Popen([sys.executable, '-c', WAITER, str(ROOT), str(self.root), name, str(priority), str(limit), str(hold), created, *memory])
+        proc = subprocess.Popen([sys.executable, '-c', WAITER, str(ROOT), str(self.root), name, str(priority), str(limit), str(hold), created, *memory])
+        self.addCleanup(self.stop, proc)   # a failed test must not leave waiters running into the next one's queue
+        return proc
+
+    @staticmethod
+    def stop(proc):
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(30)
 
     def log(self):
         return [json.loads(line) for line in (self.root / 'log.jsonl').read_text().splitlines()]
@@ -165,6 +173,7 @@ class QueueTests(unittest.TestCase):
         big = self.waiter('big', limit=32, hold=-1, budget=4, need=3)
         self.wait_for('slot-*.json', 1)
         mid = self.waiter('mid', limit=32, hold=2.5, budget=4, need=2, created='2026-12-15T10:00:01')
+        self.wait_for('*.ticket', 1)   # mid waits first: started together, small could reach the queue before mid does
         small = self.waiter('small', limit=32, hold=1.0, budget=4, need=1, created='2026-12-15T10:00:02')
         self.wait_for('*.ticket', 2); self.release('big')
         self.assertEqual([p.wait(60) for p in (big, mid, small)], [0, 0, 0])
@@ -236,6 +245,10 @@ class QueuedJobTests(ProjectCase):
                                                'memory_gb': memory_estimate_gb(canvas, min(2, canvas['frames']))})
             write_json(jobs.folder(self.root, budget['id']) / 'queued.json', {'position': 1, 'reason': 'memory'})
             self.assertEqual(jobs.status(self.root, budget['id'])['queue_reason'], 'memory')
+        # a worker that died while it waited leaves queued.json behind: the job is interrupted, not queued forever
+        dead = subprocess.Popen([sys.executable, '-c', 'pass']); dead.wait()
+        write_json(jobs.folder(self.root, job['id']) / 'process.json', {'pid': dead.pid})
+        self.assertEqual(jobs.status(self.root, job['id'])['state'], 'interrupted')
 
 
 if __name__ == '__main__':

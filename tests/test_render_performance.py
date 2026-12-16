@@ -322,6 +322,23 @@ class ParallelRenderTests(unittest.TestCase):
 class FailureHandlingTests(unittest.TestCase):
     """Failures must never leave threads waiting forever, FFmpeg running or temporary files behind."""
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows: a package manager shim runs the real program as its child')
+    def test_stopping_ffmpeg_also_stops_a_shims_child(self):
+        """Chocolatey's ffmpeg.exe is a shim that starts the real FFmpeg; stopping the shim must stop that one too, or
+        the partial video stays open and cannot be deleted."""
+        import sys
+        from openkatana.render import remove_file, stop_process
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'video.mp4'
+            child = f"import time; f = open({str(target)!r}, 'wb'); f.write(b'x'); f.flush(); time.sleep(60)"
+            shim = subprocess.Popen([sys.executable, '-c', f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}]).wait()"])
+            end = time.monotonic() + 20
+            while not target.exists():
+                self.assertLess(time.monotonic(), end); time.sleep(.05)
+            stop_process(shim); shim.wait(10)
+            remove_file(target, wait=5)
+            self.assertFalse(target.exists())
+
     def fake_worker(self):
         def worker(port, edit, picks, gpu, executable, frames):
             for f in picks:

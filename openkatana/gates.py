@@ -85,8 +85,10 @@ def record_preview(root, revision, frames):
         data['previewed'][revision] = {'frames': list(frames), 'at': datetime.now(timezone.utc).isoformat()}
 
 
-def missing(root, state):
-    """What blocks a strict render: uninspected sources of timeline clips, and an unpreviewed revision."""
+def checklist(root, state):
+    """What blocks a strict render, one entry per check: {'kind', 'text'}, with 'asset' and 'clip' for a source to
+    inspect and 'clip' for a matte. Kinds: inspect, preview, matte, identity, motion. Studio can run the inspect and
+    preview checks itself (with the same tools and records); the others need the agent tools their text names."""
     data = load(root)
     if not data['strict']:
         return []
@@ -100,9 +102,10 @@ def missing(root, state):
         record = Path(root) / '.openkatana' / 'imports' / f'{asset["id"]}.json'   # an excerpt: its original source counts too
         original = json.loads(record.read_text(encoding='utf-8')).get('sha256') if record.is_file() else None
         if asset['sha256'] not in data['inspected'] and original not in data['inspected']:
-            out.append(f'inspect source {asset["name"]} (clip {key}) with preview_source or source_contact_sheet')
+            out.append({'kind': 'inspect', 'asset': asset['id'], 'clip': key,
+                        'text': f'inspect source {asset["name"]} (clip {key}) with preview_source or source_contact_sheet'})
     if state.get('revision') not in data['previewed']:
-        out.append('preview the current timeline revision with preview_timeline')
+        out.append({'kind': 'preview', 'text': 'preview the current timeline revision with preview_timeline'})
     if edit.get('clips'):
         from .vision import mask_digest
         for key in matte_clips(edit):
@@ -113,14 +116,21 @@ def missing(root, state):
                 continue
             rec = data['mattes'].get(sha)
             if rec is None:
-                out.append(f'review the matte of clip {key} with review_mask (every 0.25 s and the last frame)')
+                out.append({'kind': 'matte', 'clip': key,
+                            'text': f'review the matte of clip {key} with review_mask (every 0.25 s and the last frame)'})
             elif not rec['accepted']:
-                out.append(f'the matte of clip {key} was rejected in review: refine it (analyze_clip masks mode refine) or re-run masks')
+                out.append({'kind': 'matte', 'clip': key, 'text': f'the matte of clip {key} was rejected in review: refine it '
+                            '(analyze_clip masks mode refine) or re-run masks'})
     from .identity import missing as identity_missing
-    out += identity_missing(root, state)
+    out += [{'kind': 'identity', 'text': text} for text in identity_missing(root, state)]
     if data['require_motion'] and state.get('revision') not in data['motion']:
-        out.append('measure the current revision against the reference with revise_motion')
+        out.append({'kind': 'motion', 'text': 'measure the current revision against the reference with revise_motion'})
     return out
+
+
+def missing(root, state):
+    """What blocks a strict render, as sentences (see checklist)."""
+    return [check['text'] for check in checklist(root, state)]
 
 
 def require(root, state):

@@ -182,7 +182,7 @@ def execute(workspace, tool, arguments):
     if tool == 'start_render':
         # The container must live as long as its child renderer. The hosted queue
         # already makes this asynchronous to browsers and MCP clients.
-        while result['state'] == 'running':
+        while result['state'] in ('queued', 'running'):   # a render waiting for its queue slot is not finished
             time.sleep(.2)
             result = api.get_render(arguments['project_id'], result['id'])
         if result['state'] != 'succeeded':

@@ -74,12 +74,13 @@ class AudioCopyMuxTests(unittest.TestCase):
         unchanged, details, problem = soundtrack_check(self.track, short)
         self.assertFalse(unchanged)
         self.assertEqual(details['source']['packets'] - details['output']['packets'], 2)
-        # AAC end padding varies slightly across FFmpeg versions. Require the
-        # exact packet loss and a useful numeric duration, bounded by the fixture.
+        # Require the exact packet loss and a useful numeric duration, bounded by the fixture. Two AAC packets are
+        # 2 x 1024 samples = 42.7 ms at 48 kHz; FFmpeg 8.0 and 8.1 subtract the encoder's end padding from the last
+        # packet and report about 21 ms, FFmpeg 9.1 reports the two whole packets.
         match = re.fullmatch(rf'copied soundtrack lost 2 of {n} packets / (\d+\.\d) ms', problem)
         self.assertIsNotNone(match, problem)
         self.assertGreater(float(match[1]), 20)
-        self.assertLess(float(match[1]), 24)
+        self.assertLessEqual(float(match[1]), 42.7)
 
     def test_silent_and_mixed_encodes_are_unchanged(self):
         from openkatana.render import encode, probe

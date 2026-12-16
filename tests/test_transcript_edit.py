@@ -132,6 +132,24 @@ class TranscriptEditTests(unittest.TestCase):
 
 @unittest.skipUnless(_tools(), 'needs Chromium and FFmpeg')
 class StudioTranscriptTests(unittest.TestCase):
+    def test_a_project_folder_whose_name_is_not_a_project_id_works(self):
+        """Studio opens any folder; its transcript panel must not need the folder name to be a tool project_id."""
+        import threading
+        import urllib.request
+        from openkatana.studio import StudioServer
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        root, _api, asset = recording(Path(tmp.name))
+        spaced = root.with_name('My Film'); root.rename(spaced)
+        server = StudioServer(('127.0.0.1', 0), spaced.resolve())
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
+        body = json.dumps({'words': 'words.json', 'asset': asset, 'text': 'Hello there, this is a test.'}).encode()
+        request = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/api/transcript-edit', body,
+                                         {'Content-Type': 'application/json'})
+        with urllib.request.urlopen(request, timeout=60) as r:
+            result = json.loads(r.read())
+        self.assertGreaterEqual(len(result['timeline']['shots']), 1)
+
     def test_the_panel_builds_a_cut_from_edited_text(self):
         import threading
         import time

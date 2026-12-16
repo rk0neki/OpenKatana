@@ -62,6 +62,22 @@ Render runs the same checks as `start_render`: with strict review mode on, or a
 saved reference plan the timeline does not follow, Studio lists what is missing
 instead of starting the job.
 
+**Review checks** (under Render & review) shows strict review mode's open checks
+and opens by itself when Render is refused for them. Studio runs two of them with
+the tools an agent uses, so they are recorded the same way, and shows the frames
+it made:
+
+- **Look at the source** makes six frames spread across a timeline clip's source
+  (one for a still) with `preview_source`.
+- **Preview the saved version** renders six frames spread across the saved
+  timeline with `preview_timeline`. Save first: it previews the saved version,
+  and a later save needs a new preview.
+
+Matte reviews, identity checks and motion measurements are listed with the agent
+tool that does them (`review_mask`, `inspect_identity`, `revise_motion`). Studio
+has no switch to turn strict review mode off or to skip a check; an agent sets
+the mode with `set_review_policy`.
+
 ## Editing aids
 
 - **Effect inspector** (Shot controls → Effects) lists the selected shot's local effects (`local_*` entries in its
@@ -180,7 +196,7 @@ See [hosting options](HOSTING.md) for the separate requirements of remote access
 `python scripts/test_studio_live.py --out work/studio-check-NEW` exercises an
 isolated project: onboarding, full tool discovery, guide reading, import,
 planning, editing, revision conflicts, agent refresh, native syntax surviving a
-Studio save, the soundtrack control, a protected JSON draft, strict review mode,
+Studio save, the soundtrack control, a protected JSON draft, strict review mode and its review checks,
 render settings reaching the job, a real local render and 390px responsive layouts. It also checks cross-origin write/invalid-host rejection
 and bundled asset serving. This test uses existing Chrome/FFmpeg, no models or
 provider jobs. Screenshots and a JSON result are written under the chosen folder.

@@ -166,7 +166,15 @@ def validate_cue(cue, where):
     number(cue.get('level_db', LIBRARY[cue['sfx']][2]), where + '.level_db', -60, 6)
 
 
-def cue_track(cue, root):
-    """The mix track for a cue (relative path inside the project)."""
-    p = ensure(root, cue['sfx'], cue.get('variant', 1))
-    return {'src': p.relative_to(Path(root)).as_posix(), 'at': cue['at'], 'volume': round(10 ** (cue.get('level_db', LIBRARY[cue['sfx']][2]) / 20), 6), 'role': 'effects'}
+def cue_track(cue, root, scratch=None):
+    """The mix track for a cue (relative path inside the project). With `scratch` (a folder outside the project), a cue
+    whose WAV is not cached yet is generated there instead and the track carries that file as `_path`, so checking a
+    timeline writes nothing to the project; renders generate into the project's cache."""
+    name, variant = cue['sfx'], cue.get('variant', 1)
+    p = path_for(root, name, variant)
+    track = {'src': p.relative_to(Path(root)).as_posix(), 'at': cue['at'], 'volume': round(10 ** (cue.get('level_db', LIBRARY[name][2]) / 20), 6), 'role': 'effects'}
+    if scratch is None:
+        ensure(root, name, variant)
+    elif not p.is_file():
+        track['_path'] = str(ensure(scratch, name, variant))
+    return track

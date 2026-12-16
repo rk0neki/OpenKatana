@@ -6,12 +6,15 @@ changed or replaced frame gets a new proxy instead of a stale one. The engine dr
 size (clip w and h), so a smaller picture is scaled up in place; masks keep their full frames."""
 import hashlib
 import json
+import shutil
+import uuid
 from pathlib import Path
 
 from .contracts import ContractError, local_path
 
 MAX_SIDE = 540
 QUALITY = 85
+BUILD_WAIT = 600   # seconds a request waits while another process makes the same proxy
 
 
 def _frames(root, clip):
@@ -38,20 +41,33 @@ def folder(root, clip, max_side=MAX_SIDE):
 
 
 def make(root, clip, max_side=MAX_SIDE):
-    """Write the clip's proxy frames (if missing) and return the folder."""
+    """Write the clip's proxy frames (if missing) and return the folder. One process makes a proxy while any other
+    waits for it; the frames are written to a temporary folder that is renamed into place when complete, so a reader
+    never sees a half-made proxy."""
     from PIL import Image
+    from .locks import exclusive, lock_file
     out = folder(root, clip, max_side)
     if (out / 'done.json').is_file():
         return out
-    out.mkdir(parents=True, exist_ok=True)
-    scale = max_side / max(clip['w'], clip['h'])
-    size = (max(1, round(clip['w'] * scale)), max(1, round(clip['h'] * scale)))
-    for i, src in enumerate(_frames(root, clip)):
-        if not src.is_file():
-            raise ContractError(f'Proxy: missing frame {src.name} in {clip["frames_dir"]}')
-        with Image.open(src) as im:
-            im.convert('RGB').resize(size, Image.BILINEAR, reducing_gap=2.0).save(out / f'{i:05d}.jpg', quality=QUALITY)
-    (out / 'done.json').write_text(json.dumps({'frames_dir': clip['frames_dir'], 'n': clip['n'], 'size': size}), encoding='utf-8')
+    with exclusive(lock_file(root, f'proxy-{out.name}'), f'A preview proxy for {clip["frames_dir"]} is still being made '
+                   'by another OpenKatana process; try again when it finishes', wait=BUILD_WAIT):
+        if (out / 'done.json').is_file():
+            return out
+        scale = max_side / max(clip['w'], clip['h'])
+        size = (max(1, round(clip['w'] * scale)), max(1, round(clip['h'] * scale)))
+        part = out.with_name(f'{out.name}.part-{uuid.uuid4().hex[:8]}'); part.mkdir(parents=True)
+        try:
+            for i, src in enumerate(_frames(root, clip)):
+                if not src.is_file():
+                    raise ContractError(f'Proxy: missing frame {src.name} in {clip["frames_dir"]}')
+                with Image.open(src) as im:
+                    im.convert('RGB').resize(size, Image.BILINEAR, reducing_gap=2.0).save(part / f'{i:05d}.jpg', quality=QUALITY)
+            (part / 'done.json').write_text(json.dumps({'frames_dir': clip['frames_dir'], 'n': clip['n'], 'size': size}),
+                                            encoding='utf-8')
+            shutil.rmtree(out, ignore_errors=True)   # an unfinished folder left by an older version
+            part.rename(out)
+        finally:
+            shutil.rmtree(part, ignore_errors=True)
     return out
 
 

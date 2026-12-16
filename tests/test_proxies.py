@@ -56,6 +56,28 @@ class ProxyTests(unittest.TestCase):
         os.utime(self.root / 'plates' / '00001.png', ns=(1, 1))
         self.assertNotEqual(folder(self.root, clip), before, 'a changed frame gets a new proxy')
 
+    def test_one_process_makes_a_proxy_while_others_wait(self):
+        """Studio and other processes share proxies: the frames are made once and appear complete or not at all."""
+        import time
+        from unittest import mock
+        from openkatana.proxies import make
+        clip = self.timeline['clips']['A']; original = Image.Image.save; saves = []
+        def slow(image, path, *a, **k):
+            saves.append(Path(path)); time.sleep(.05); return original(image, path, *a, **k)
+        results, errors = [], []
+        def run():
+            try: results.append(make(self.root, clip))
+            except Exception as e: errors.append(e)
+        with mock.patch.object(Image.Image, 'save', autospec=True, side_effect=slow):
+            threads = [threading.Thread(target=run) for _ in range(3)]
+            for t in threads: t.start()
+            for t in threads: t.join(20)
+        self.assertEqual(errors, []); self.assertEqual(len(set(results)), 1)
+        self.assertEqual(len(saves), N, 'each proxy frame is written once')
+        self.assertTrue(all('.part-' in p.parent.name for p in saves), 'frames are written to a temporary folder')
+        self.assertEqual(sorted(p.name for p in results[0].iterdir()), [f'{i:05d}.jpg' for i in range(N)] + ['done.json'])
+        self.assertEqual([p.name for p in results[0].parent.iterdir()], [results[0].name], 'no temporary folder is left')
+
     @unittest.skipUnless(_chrome(), 'needs Chromium')
     def test_studio_previews_from_proxies_close_to_the_full_frames(self):
         from openkatana import projects

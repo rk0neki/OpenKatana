@@ -18,6 +18,7 @@ from pathlib import Path
 from .contracts import ContractError, local_path
 
 DEPTH = 4
+BUILD_WAIT = 1800   # seconds a preview or render waits while another process renders the same comp
 _stack = contextvars.ContextVar('openkatana_comp_stack', default=())
 
 
@@ -127,17 +128,23 @@ def attach(edit, root, implementation=None, quick=False):
         key = hashlib.sha256(json.dumps(sub, sort_keys=True).encode()).hexdigest()[:20]
         folder = root / '.openkatana' / 'cache' / 'comps' / key
         if not _fresh(root, folder, implementation, quick):
-            shutil.rmtree(folder, ignore_errors=True); folder.mkdir(parents=True)
-            sub = {k: v for k, v in sub.items() if k != 'audio'}   # a comp's sound is not mixed
-            (folder / 'timeline.json').write_text(json.dumps(sub), encoding='utf-8')
-            token = _stack.set(_stack.get() + (o['timeline'].replace('\\', '/'),))
-            try:
-                render(folder / 'timeline.json', folder / 'render', stream=False, root=root)
-            finally:
-                _stack.reset(token)
-            manifest = json.loads((folder / 'render' / 'input-manifest.json').read_text(encoding='utf-8'))
-            (folder / 'comp.json').write_text(json.dumps({'timeline': o['timeline'], 'implementation': implementation,
-                                                          'stats': _stats(root, manifest)}), encoding='utf-8')
+            # One builder per comp across Studio, the CLI and job workers; the others wait, then use its frames.
+            # Comps nest without cycles, so these locks are always taken outer comp first.
+            from .locks import exclusive, lock_file
+            with exclusive(lock_file(root, f'comp-{key}'), f'Composition {o["timeline"]} is still being rendered by '
+                           'another OpenKatana process; try again when it finishes', wait=BUILD_WAIT):
+                if not _fresh(root, folder, implementation, quick):
+                    shutil.rmtree(folder, ignore_errors=True); folder.mkdir(parents=True)
+                    sub = {k: v for k, v in sub.items() if k != 'audio'}   # a comp's sound is not mixed
+                    (folder / 'timeline.json').write_text(json.dumps(sub), encoding='utf-8')
+                    token = _stack.set(_stack.get() + (o['timeline'].replace('\\', '/'),))
+                    try:
+                        render(folder / 'timeline.json', folder / 'render', stream=False, root=root)
+                    finally:
+                        _stack.reset(token)
+                    manifest = json.loads((folder / 'render' / 'input-manifest.json').read_text(encoding='utf-8'))
+                    (folder / 'comp.json').write_text(json.dumps({'timeline': o['timeline'], 'implementation': implementation,
+                                                                  'stats': _stats(root, manifest)}), encoding='utf-8')
         c = sub['canvas']; clip_id = f'comp-{key}'
         out['clips'][clip_id] = {'frames_dir': (folder / 'render' / 'frames').relative_to(root).as_posix(), 'n': c['frames'],
                                  'fps': c['fps'], 'w': c['w'], 'h': c['h'], 'pattern': '%05d.png'}
