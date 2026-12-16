@@ -91,7 +91,10 @@ WAITER = textwrap.dedent("""
         queue.update(max_memory_gb=float(sys.argv[8]), memory_gb=float(sys.argv[9]))
     with turn(root, name, created, queue, poll=.05):
         with open(log, 'a') as f: f.write(json.dumps({'job': name, 'event': 'start', 't': time.time()}) + '\\n')
-        time.sleep(hold)
+        if hold < 0:   # until the test lets it go, however slowly the other waiters start
+            while not (root / ('release-' + name)).exists(): time.sleep(.02)
+        else:
+            time.sleep(hold)
         with open(log, 'a') as f: f.write(json.dumps({'job': name, 'event': 'end', 't': time.time()}) + '\\n')
 """)
 
@@ -107,6 +110,14 @@ class QueueTests(unittest.TestCase):
 
     def log(self):
         return [json.loads(line) for line in (self.root / 'log.jsonl').read_text().splitlines()]
+
+    def wait_started(self, name):
+        end = time.monotonic() + 30
+        while not (self.root / 'log.jsonl').is_file() or not any(e['job'] == name and e['event'] == 'start' for e in self.log()):
+            self.assertLess(time.monotonic(), end); time.sleep(.05)
+
+    def release(self, name):
+        (self.root / ('release-' + name)).touch()
 
     def wait_for(self, pattern, count):
         end = time.monotonic() + 30
@@ -127,12 +138,12 @@ class QueueTests(unittest.TestCase):
             options()
 
     def test_one_at_a_time_highest_priority_first_then_oldest(self):
-        holder = self.waiter('holder', hold=1.5)
-        self.wait_for('*.ticket', 0); time.sleep(.5)   # holder renders
+        holder = self.waiter('holder', hold=-1)
+        self.wait_started('holder')
         low = self.waiter('low', priority=-5, created='2026-12-15T09:00:00')
         old = self.waiter('old', priority=5, created='2026-12-15T09:00:00')
         new = self.waiter('new', priority=5, created='2026-12-15T11:00:00')
-        self.wait_for('*.ticket', 3)
+        self.wait_for('*.ticket', 3); self.release('holder')
         self.assertEqual([p.wait(60) for p in (holder, low, old, new)], [0, 0, 0, 0])
         starts = [e['job'] for e in self.log() if e['event'] == 'start']
         self.assertEqual(starts, ['holder', 'old', 'new', 'low'])
@@ -151,11 +162,11 @@ class QueueTests(unittest.TestCase):
 
     def test_the_memory_budget_holds_a_job_until_the_others_leave_room(self):
         needs = {'big': 3, 'mid': 2, 'small': 1}
-        big = self.waiter('big', limit=32, hold=2.0, budget=4, need=3)
+        big = self.waiter('big', limit=32, hold=-1, budget=4, need=3)
         self.wait_for('slot-*.json', 1)
         mid = self.waiter('mid', limit=32, hold=2.5, budget=4, need=2, created='2026-12-15T10:00:01')
         small = self.waiter('small', limit=32, hold=1.0, budget=4, need=1, created='2026-12-15T10:00:02')
-        self.wait_for('*.ticket', 2)
+        self.wait_for('*.ticket', 2); self.release('big')
         self.assertEqual([p.wait(60) for p in (big, mid, small)], [0, 0, 0])
         events = sorted(self.log(), key=lambda e: e['t']); running = {}
         for e in events:

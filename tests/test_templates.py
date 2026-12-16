@@ -21,7 +21,8 @@ CLEAN_ENV = {k: '' for k in ('OPENKATANA_RENDER_WORKERS', 'OPENKATANA_RENDER_STR
 
 def _chrome():
     try:
-        from openkatana.render import chrome_path
+        from openkatana.render import chrome_path, playwright
+        playwright()   # the render runtime itself, not only a browser executable
         return bool(chrome_path()) and bool(shutil.which('ffmpeg'))
     except Exception:
         return False
@@ -33,13 +34,13 @@ class TemplateCase(unittest.TestCase):
         env = mock.patch.dict(os.environ, CLEAN_ENV); env.start(); self.addCleanup(env.stop)
         self.workspace = self.base / 'ws'; self.workspace.mkdir()
         t = self.base / 'promo'; (t / 'files' / 'fonts').mkdir(parents=True)
-        font = next((ROOT / 'openkatana' / 'fonts').rglob('*.ttf'))
+        font = sorted((ROOT / 'openkatana' / 'fonts').rglob('*.ttf'))[0]   # the same face on every system
         shutil.copy(font, t / 'files' / 'fonts' / 'Title.ttf')
         Image.new('RGB', (64, 36), (20, 20, 20)).save(t / 'files' / 'backdrop.png')
         self.manifest = {
             'openkatana_template': 1, 'name': 'Promo', 'description': 'A titled photo',
             'params': {'title': {'type': 'text', 'max_length': 40}, 'photo': {'type': 'media', 'kinds': ['image'], 'default': 'backdrop.png'},
-                       'seconds': {'type': 'number', 'min': .2, 'max': 2, 'default': .5}, 'size': {'type': 'number', 'integer': True, 'default': 60},
+                       'seconds': {'type': 'number', 'min': .2, 'max': 2, 'default': .5}, 'size': {'type': 'number', 'integer': True, 'default': 8},
                        'accent': {'type': 'color', 'default': '#ff3366'}, 'tone': {'type': 'choice', 'options': ['bw', 'clean'], 'default': 'clean'}},
             'timeline': {'canvas': {'w': 64, 'h': 36, 'fps': 10, 'frames': 5}, 'fonts': [{'family': 'Title', 'url': 'fonts/Title.ttf'}],
                          'clips': {'hero': '{{photo.clip}}'}, 'look': '{{tone}}',
@@ -144,7 +145,7 @@ class BatchTests(TemplateCase):
             receipt = json.loads((self.workspace / j['project_id'] / '.openkatana/jobs' / j['job_id'] / 'render/receipt.json').read_text())
             frame = self.workspace / j['project_id'] / '.openkatana/jobs' / j['job_id'] / 'render/frames/00000.png'
             a = np.asarray(Image.open(frame).convert('RGB')).astype(int)
-            centre.append(a[2, 2].tolist())
+            centre.append(a[2, 2].tolist())   # a corner: 8 px text centred on 64x36 stays clear of it in any bundled font
             self.assertEqual(receipt['frames'], 5)
             job = json.loads((self.workspace / j['project_id'] / '.openkatana/jobs' / j['job_id'] / 'job.json').read_text())
             queues.add((job['queue']['queue_dir'], job['queue']['max_parallel']))
