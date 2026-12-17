@@ -221,6 +221,20 @@ class ProjectConcurrencyTests(unittest.TestCase):
                 with locks.exclusive(locks.lock_file(self.root, 'y'), 'busy', wait=.2, legacy=self.root / 'y.lock'):
                     pass
 
+    def test_only_a_held_lock_reads_as_busy(self):
+        """Contention errors mean another holder; any other lock error (a bad handle, a file system without locks) is
+        raised instead of being waited out as busy."""
+        import errno
+        from openkatana import locks
+        target = 'msvcrt.locking' if os.name == 'nt' else 'fcntl.flock'
+        with open(self.root / 'probe.lock', 'a+b') as handle:
+            for code in (errno.EACCES, errno.EAGAIN):
+                with self.subTest(errno=code), mock.patch(target, side_effect=OSError(code, 'held')):
+                    self.assertFalse(locks._try_lock(handle))
+            with mock.patch(target, side_effect=OSError(errno.EIO, 'input/output error')), self.assertRaises(OSError):
+                locks._try_lock(handle)
+            self.assertTrue(locks._try_lock(handle)); locks._unlock(handle)
+
     def test_review_records_from_two_processes_are_all_kept(self):
         from openkatana import gates
         barrier = mp.Barrier(2)

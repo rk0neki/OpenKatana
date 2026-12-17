@@ -41,7 +41,8 @@ class _Stream:
                     self.errors.seek(0)
                     raise subprocess.CalledProcessError(self.process.returncode,self.process.args,stderr=self.errors.read())
             else:
-                self.process.kill();self.process.stdout.close();self.process.wait()
+                from .render import stop_process   # a package manager's ffmpeg can be a shim with the real one as its child
+                stop_process(self.process);self.process.stdout.close();self.process.wait()
         finally:
             self.errors.close()
         return False
@@ -485,7 +486,7 @@ def stems(audio,root:Path,folder:Path,duration:float)->dict:
     mastering."""
     audio=expanded(audio,root);plan=plan_tracks(audio,root,duration)
     folder.mkdir(parents=True,exist_ok=True);out={}
-    import hashlib
+    from .render import digest
     roles=[p['track'].get('role','other') for p in plan];files={};bus_roles={}
     try:
         with ExitStack() as stack:
@@ -503,7 +504,7 @@ def stems(audio,root:Path,folder:Path,duration:float)->dict:
         if role not in files:continue
         path=folder/f'{role}.wav';_encode(folder/f'{role}.wav.mix.f32',path)
         out[role]={'path':f'stems/{path.name}','tracks':[k for k,r in enumerate(roles) if r==role],
-                   'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+                   'sha256':digest(path)}   # read in 1 MB blocks: a stem of a long edit is large
         buses=[n for n,r in bus_roles.items() if r==role]
         if buses:out[role]['buses']=buses
     return out

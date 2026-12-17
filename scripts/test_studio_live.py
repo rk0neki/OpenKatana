@@ -134,9 +134,16 @@ def main():
             page.locator('.quick-edit>summary').click()
             page.locator('.main-nav [data-view="studio"]').click()
             page.screenshot(path=str(root/'studio.png'),full_page=True)
-            set_strict(root,True)   # Studio's Render button runs the same review checks as start_render
-            page.locator('#render').click();wait(page,"document.getElementById('status').textContent.includes('Strict review mode')")
-            wait(page,"document.getElementById('reviewChecks').open&&document.querySelectorAll('#reviewList button').length>0")
+            set_strict(root,True)   # a person renders to see the result: strict review mode does not hold Studio's Render back
+            page.locator('#renderSettings>summary').click()   # the settings reach the job; the job list shows them
+            page.select_option('#renderWorkers','2');page.select_option('#renderStream','on');page.select_option('#renderEncoder','libx264')
+            page.locator('#render').click();wait(page,"document.getElementById('status').textContent.includes('still open for this version')")
+            wait(page,"document.querySelector('#jobs video')!==null",timeout=60000)
+            assert '2 workers \u00b7 streamed \u00b7 CPU \u00b7 libx264' in page.locator('#jobs').inner_text()
+            assert 'review checks still open' in page.locator('#jobs').inner_text()   # the job records what was open
+            page.locator('#jobs video').evaluate('(v)=>v.load()');wait(page,"document.querySelector('#jobs video').readyState>=1")
+            page.locator('.main-nav [data-view="studio"]').click();page.locator('#reviewChecks>summary').click()
+            wait(page,"document.querySelectorAll('#reviewList button').length>0")
             while page.locator('#reviewList button').count():   # Studio runs the source and preview checks itself
                 before=page.locator('#reviewList li').count();page.locator('#reviewList button').first.click()
                 wait(page,f"document.querySelectorAll('#reviewList li').length<{before}",timeout=90000)
@@ -144,11 +151,6 @@ def main():
             wait(page,"[...document.querySelectorAll('#reviewFrames img')].every(i=>i.complete&&i.naturalWidth>0)")
             page.locator('#reviewChecks').scroll_into_view_if_needed();page.screenshot(path=str(root/'studio-review-checks.png'))
             set_strict(root,False)
-            page.locator('#renderSettings>summary').click()   # the settings reach the job; the job list shows them
-            page.select_option('#renderWorkers','2');page.select_option('#renderStream','on');page.select_option('#renderEncoder','libx264')
-            page.locator('#render').click();wait(page,"document.querySelector('#jobs video')!==null",timeout=60000)
-            assert '2 workers \u00b7 streamed \u00b7 CPU \u00b7 libx264' in page.locator('#jobs').inner_text()
-            page.locator('#jobs video').evaluate('(v)=>v.load()');wait(page,"document.querySelector('#jobs video').readyState>=1")
             response=page.request.post(address+'/api/save',data={'timeline':json.loads((root/'timeline.json').read_text()),'revision':'stale'})
             assert response.status==400
             rejected=page.request.post(address+'/api/render',headers={'Origin':'https://outside.example'},data={});assert rejected.status==403
@@ -289,10 +291,10 @@ def main():
             page.locator('#guideDialog').screenshot(path=str(root/'mobile-guide-scrolled.png'))
             page.get_by_role('button',name='Close guide').click()
             browser.close();assert not errors,errors
-        job=json.loads(next((root/'.openkatana/jobs').glob('*/job.json')).read_text());receipt=json.loads((root/'.openkatana/jobs'/job['id']/'render/receipt.json').read_text());assert receipt['ok']
+        job=json.loads(next((root/'.openkatana/jobs').glob('*/job.json')).read_text());receipt=json.loads((root/'.openkatana/jobs'/job['id']/'render/receipt.json').read_text());assert receipt['ok'];assert job.get('review_checks_open'),job
         assert job['render']=={'workers':2,'stream':True,'gpu':False,'encoder':'libx264'},job['render']
         assert (receipt['render_settings']['workers'],receipt['render_settings']['stream'])==(2,True),receipt['render_settings']
-        write_json(root/'result.json',{'passed':True,'native_syntax_kept':True,'soundtrack_keeps_other_tracks':True,'json_draft_kept':True,'studio_render_strict_checks':True,'studio_review_checks_run':True,'studio_render_settings':True,'studio_diagnostic_overlays':True,'studio_sticker_handles':True,'studio_timeline_lanes':True,'studio_effect_inspector':True,'browser_errors':errors,'import_plan_edit_save_render':True,'onboarding_and_tool_discovery':True,'setup_clipboard':True,'fixed_guide_toolbar_and_clipboard':True,'guide_download_content_and_filename':True,'keyboard_tool_cards':True,'guided_studio':True,'local_mcp_setup_guide':True,'dismissible_notifications':True,'tool_count':len(TOOLS),'external_agent_sync':True,'unsaved_human_edit_protected':True,'mobile_views_without_overflow':True,'stale_save_rejected':True,'cross_origin_write_rejected':True,'render_frames':receipt['frames'],'human_visual_approval':False})
+        write_json(root/'result.json',{'passed':True,'native_syntax_kept':True,'soundtrack_keeps_other_tracks':True,'json_draft_kept':True,'studio_render_records_open_checks':True,'studio_review_checks_run':True,'studio_render_settings':True,'studio_diagnostic_overlays':True,'studio_sticker_handles':True,'studio_timeline_lanes':True,'studio_effect_inspector':True,'browser_errors':errors,'import_plan_edit_save_render':True,'onboarding_and_tool_discovery':True,'setup_clipboard':True,'fixed_guide_toolbar_and_clipboard':True,'guide_download_content_and_filename':True,'keyboard_tool_cards':True,'guided_studio':True,'local_mcp_setup_guide':True,'dismissible_notifications':True,'tool_count':len(TOOLS),'external_agent_sync':True,'unsaved_human_edit_protected':True,'mobile_views_without_overflow':True,'stale_save_rejected':True,'cross_origin_write_rejected':True,'render_frames':receipt['frames'],'human_visual_approval':False})
         print((root/'result.json').read_text())
     finally:
         proc.terminate()

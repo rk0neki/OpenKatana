@@ -128,6 +128,29 @@ class ValidationTests(CompositingCase):
         self.assertEqual(errors, []); self.assertEqual(len(calls), 1)
         self.assertEqual(len({json.dumps(r, sort_keys=True) for r in results}), 1)
 
+    def test_a_stale_comp_is_rebuilt_beside_the_frames_a_reader_may_still_play(self):
+        """A process that found the comp fresh before its inputs changed may still be playing its frames: the rebuild
+        writes to a staging folder and swaps it in, so the old frames stay until the new ones are complete."""
+        from unittest import mock
+        from openkatana.precomp import attach
+        (self.root / 'comps').mkdir()
+        (self.root / 'comps' / 'a.json').write_text(json.dumps(self.edit()))
+        seen = []
+        def fake(timeline, out, **_):
+            frames = self.root / '.openkatana' / 'cache' / 'comps'
+            seen.append(sorted(p.name for p in frames.glob('*/render/frames/00000.png')))
+            (out / 'frames').mkdir(parents=True); (out / 'frames' / '00000.png').write_bytes(b'frame of ' + out.parent.name.encode())
+            (out / 'input-manifest.json').write_text(json.dumps({'timeline.json': ''}))
+        edit = validate(self.edit([{'type': 'comp', 'timeline': 'comps/a.json', 'f0': 0, 'f1': 1}]), self.root)
+        with mock.patch('openkatana.render.render', side_effect=fake):
+            first = attach(json.loads(json.dumps(edit)), self.root, implementation='one')[0]
+            frames = self.root / next(c['frames_dir'] for k, c in first['clips'].items() if k.startswith('comp-'))
+            attach(json.loads(json.dumps(edit)), self.root, implementation='two')   # stale: rebuilt
+        self.assertEqual(seen[1], ['00000.png'], 'the old frames were removed before the new ones were ready')
+        key = frames.parents[1].name
+        self.assertTrue((frames / '00000.png').read_bytes().startswith(f'frame of {key}.part-'.encode()))   # the new build
+        self.assertEqual([p.name for p in frames.parents[2].iterdir()], [key])   # no staging or old folder left
+
 
 @unittest.skipUnless(_chrome(), 'needs Chromium and FFmpeg')
 class RenderTests(CompositingCase):

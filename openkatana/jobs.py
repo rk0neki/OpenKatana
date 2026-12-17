@@ -19,18 +19,27 @@ STARTING_SECONDS=60   # a job whose worker process was not recorded within this 
 def folder(root,job_id):
     return root/'.openkatana/jobs'/uuid.UUID(job_id).hex
 
-def submit_render(root,request_id,options=None):
+def submit_render(root,request_id,options=None,review='require'):
     """Start a render behind the review checks. The project is read once; strict review gates and the reference plan
     are checked on that snapshot, and the same snapshot is rendered, so a save in between cannot slip past them.
-    AgentAPI (MCP, CLI, ComfyUI, hosted) and Studio all start renders here."""
+    AgentAPI (MCP, CLI, ComfyUI, hosted) and Studio all start renders here.
+    review='require' (agents) refuses while strict review mode has open checks. review='record' (a person rendering
+    from Studio) starts the render anyway, since they judge the edit by its result, and the job lists the checks that
+    were open in review_checks_open. The reference plan is checked either way."""
     root=root.resolve()
+    if review not in ('require','record'):raise ValueError('review: require or record')
     def check(state):
-        from .gates import require
-        require(root,state)
+        from .gates import missing,require
+        extra={}
+        if review=='require':require(root,state)
+        else:
+            still_open=missing(root,state)
+            if still_open:extra['review_checks_open']=still_open
         if (root/'reference-plan.json').exists():
             from .editor_tools import audit_plan
             audit=audit_plan(root,state['timeline'])
             if not audit['matches_plan']:raise ContractError('Reference plan mismatch; call audit_reference_plan and resolve issues before rendering: '+json.dumps(audit['issues']))
+        return extra
     return start(root,request_id,options,check=check)
 
 def start(root,request_id,options=None,state=None,check=None):
@@ -38,7 +47,8 @@ def start(root,request_id,options=None,state=None,check=None):
     options: render() settings (workers, stream, gpu, encoder, master). Omitted ones come from the OPENKATANA_RENDER_* /
     OPENKATANA_ENCODER environment of this process, then the defaults; the job records the result. Reusing a request_id
     returns the recorded job without reading the environment again; an option given that differs from the recorded
-    one is refused. check(state) runs on the project snapshot before a new job is created."""
+    one is refused. check(state) runs on the project snapshot before a new job is created; fields it returns are
+    recorded in the job."""
     root=root.resolve()
     if not isinstance(request_id,str) or not 1<=len(request_id)<=128:raise ContractError('Supply a request ID of 1..128 characters')
     from .render import environment_options,render_options
@@ -65,7 +75,7 @@ def start(root,request_id,options=None,state=None,check=None):
             return status(root,job_id)
         if not state['timeline']:raise ContractError('Save a timeline before rendering')
         validate(state['timeline'],root)
-        if check:check(state)
+        extra=check(state) if check else None
         settings=render_options(**{k:v for k,v in environment_options(given).items() if v is not None})
         from .render import master_canvas_problem
         problem=master_canvas_problem(settings.get('master'),state['timeline']['canvas'])
@@ -82,6 +92,7 @@ def start(root,request_id,options=None,state=None,check=None):
         job={'id':job_id,'request_id':request_id,'state':'running','revision':state['revision'],'created_at':projects.stamp(),
              'video':f'.openkatana/jobs/{job_id}/render/video.mp4','render':settings}
         if queue:job['queue']=queue
+        if extra:job.update(extra)
         staging=root/'.openkatana/jobs-staging'/uuid.uuid4().hex;staging.mkdir(parents=True)
         try:
             write_json(staging/'job.json',job)

@@ -186,12 +186,17 @@ class StudioBrowserTests(StudioCase):
                 self.fail(f'timed out waiting for {expression}; page errors: {self.errors}')
             time.sleep(.05)
 
-    def test_the_review_checks_panel_runs_the_checks_render_waits_for(self):
+    def test_render_goes_ahead_with_open_review_checks_and_the_panel_runs_them(self):
         from openkatana import gates, projects
         gates.set_strict(self.root, True)
-        self.js("document.getElementById('render').click()")
-        self.until("document.getElementById('reviewChecks').open && document.querySelectorAll('#reviewList li').length === 2")
-        self.assertIn('Strict review mode', self.js("document.getElementById('status').textContent"))
+        with mock.patch('subprocess.Popen') as popen:   # no real render: only what Studio does with the job
+            popen.return_value.pid = os.getpid()
+            self.js("document.getElementById('render').click()")
+            self.until("document.getElementById('status').textContent.includes('2 review checks are still open')")
+            self.until("document.getElementById('jobs').textContent.includes('Rendered with 2 review checks still open')")
+        popen.assert_called_once()
+        self.js("showView('studio'); document.getElementById('reviewChecks').open = true")
+        self.until("document.querySelectorAll('#reviewList li').length === 2")
         self.js("document.querySelector('#reviewList button').click()")   # look at the source
         self.until("document.querySelectorAll('#reviewList li').length === 1 && document.querySelectorAll('#reviewFrames img').length === 1", 30)
         self.js("document.querySelector('#reviewList button').click()")   # preview the saved version

@@ -58,12 +58,15 @@ changes only the first track, and native forms (`t0`/`t1`, beats, `$palette`,
 an unsaved edit: background checks never replace it, and Save and Render wait until
 it is validated and saved or the project is reloaded.
 
-Render runs the same checks as `start_render`: with strict review mode on, or a
-saved reference plan the timeline does not follow, Studio lists what is missing
-instead of starting the job.
+Render does not wait for strict review mode: you judge an edit by its result, so
+Studio starts the render even when review checks are open. The job records them
+(`review_checks_open`), Studio says how many were open, and the job list marks
+that render. An agent's `start_render` still refuses until they are done. A saved
+reference plan the timeline does not follow stops a Studio render too, with the
+differences listed.
 
-**Review checks** (under Render & review) shows strict review mode's open checks
-and opens by itself when Render is refused for them. Studio runs two of them with
+**Review checks** (under Render & review) shows strict review mode's open checks.
+Studio runs two of them with
 the tools an agent uses, so they are recorded the same way, and shows the frames
 it made:
 
@@ -75,8 +78,8 @@ it made:
 
 Matte reviews, identity checks and motion measurements are listed with the agent
 tool that does them (`review_mask`, `inspect_identity`, `revise_motion`). Studio
-has no switch to turn strict review mode off or to skip a check; an agent sets
-the mode with `set_review_policy`.
+cannot turn strict review mode off or mark a check done; an agent sets the mode
+with `set_review_policy`.
 
 ## Editing aids
 

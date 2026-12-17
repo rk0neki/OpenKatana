@@ -29,7 +29,9 @@ text and model-workflow integration. The following limits remain explicit:
 - **Compositing:** a nested timeline (comp) is rendered once into a cache and played as a clip: its sound is not
   mixed, its picture is opaque, and changing it renders it again. Studio's first preview of a new or changed comp
   waits for that render: about 30 s for two seconds of 1080p on the test laptop. Saves are not held up meanwhile, and
-  another process that needs the same comp waits for that render instead of making its own. Later previews check
+  another process that needs the same comp waits for that render instead of making its own. A changed comp is
+  rendered beside the old frames and swapped in when complete, so a render still playing them keeps finding
+  them (if its inputs change mid-render, it can play old frames up to the swap and new ones after). Later previews check
   the cache by file size and time. Transforms have no motion blur, and masks and
   mattes work in canvas space. There is no 3D layer space beyond the WebGL and scene routes.
 - **Preview proxies:** clips are folders of frames, so a proxy is made by reading every frame once. There is no

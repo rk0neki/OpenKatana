@@ -6,6 +6,7 @@ marked a timeline or composition save with a file created next to it instead (`t
 operating-system lock, a writer also creates that marker, so a 0.1.3 program running at the same time still sees the
 save in progress, and it waits for a 0.1.3 program's marker. A marker that 0.1.3 left behind after a crash is removed
 once it is older than STALE_SECONDS; only the holder of the operating-system lock removes markers."""
+import errno
 import json
 import os
 import threading
@@ -79,19 +80,27 @@ def _remove(path: Path):
     path.unlink(missing_ok=True)
 
 
+# What a non-blocking lock attempt reports when another process holds the lock: EACCES on Windows (and some Unix
+# systems), EWOULDBLOCK/EAGAIN on others; Windows can also report EDEADLOCK. Any other error is a real failure.
+_BUSY = {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK} | {getattr(errno, n) for n in ('EDEADLK', 'EDEADLOCK') if hasattr(errno, n)}
+
+
 def _try_lock(handle) -> bool:
-    if os.name == 'nt':
-        import msvcrt
-        handle.seek(0)
-        try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1); return True
-        except OSError:
-            return False
-    import fcntl
+    """Take the lock on handle without waiting: True when taken, False when another holder has it. Other errors (a bad
+    handle, no lock support on the file system) are raised rather than read as busy, which would wait out the timeout."""
     try:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); return True
-    except OSError:
-        return False
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError as e:
+        if e.errno in _BUSY:
+            return False
+        raise
 
 
 def _unlock(handle):

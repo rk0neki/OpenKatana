@@ -191,9 +191,9 @@ class Studio(Handler):
                     if ext not in ('.png','.jpg','.jpeg','.webp','.mp4','.mov','.mkv','.webm','.avi','.wav','.mp3','.m4a','.flac','.ogg','.aac','.ttf','.otf','.woff','.woff2'):raise ContractError('Unsupported media format')
                     path=self.project/'media'/(uuid.uuid4().hex+ext);path.parent.mkdir(exist_ok=True);path.write_bytes(base64.b64decode(body['data'],validate=True))
                     result=projects.register(self.project,path,Path(body['name']).name,body.get('rights','review_pending'))
-                elif route=='/api/render':   # the same review checks as start_render; unknown options are refused
+                elif route=='/api/render':   # unknown options are refused; open strict-mode checks are recorded, not waited for
                     from .jobs import submit_render
-                    result=submit_render(self.project,uuid.uuid4().hex,body)
+                    result=submit_render(self.project,uuid.uuid4().hex,body,review='record')
                 elif route=='/api/comfy-check':
                     from .workflows import build_from_form,preflight
                     result=preflight(build_from_form(body['kind'],body),body['native_endpoint'])

@@ -12,7 +12,10 @@ mask, a matte, a blend mode or a transform to let the picture underneath show.""
 import contextvars
 import hashlib
 import json
+import os
 import shutil
+import time
+import uuid
 from pathlib import Path
 
 from .contracts import ContractError, local_path
@@ -113,6 +116,26 @@ def _fresh(root, folder, implementation, quick=False):
     return (folder / 'render' / 'frames').is_dir()
 
 
+def _swap(part, folder, wait=10.0):
+    """Put a finished build in the place of the comp's folder. The old folder is moved aside and then removed, so a
+    process still playing the old frames finds the folder missing only between the two renames, not for the whole
+    rebuild. On Windows a folder cannot be moved while another process has one of its files open for a moment, so the
+    move is retried for up to `wait` seconds."""
+    old = folder.with_name(f'{folder.name}.old-{uuid.uuid4().hex[:8]}')
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            if folder.exists():
+                folder.rename(old)
+            part.rename(folder)
+            break
+        except PermissionError:
+            if os.name != 'nt' or time.monotonic() >= deadline:
+                raise
+            time.sleep(.1)
+    shutil.rmtree(old, ignore_errors=True)
+
+
 def attach(edit, root, implementation=None, quick=False):
     """A copy of the timeline whose comp overlays are clip overlays over the comps' rendered frames (rendering any
     that are missing or stale), and {comp timeline path: cache folder} for the input manifest. quick (previews only)
@@ -134,17 +157,23 @@ def attach(edit, root, implementation=None, quick=False):
             with exclusive(lock_file(root, f'comp-{key}'), f'Composition {o["timeline"]} is still being rendered by '
                            'another OpenKatana process; try again when it finishes', wait=BUILD_WAIT):
                 if not _fresh(root, folder, implementation, quick):
-                    shutil.rmtree(folder, ignore_errors=True); folder.mkdir(parents=True)
-                    sub = {k: v for k, v in sub.items() if k != 'audio'}   # a comp's sound is not mixed
-                    (folder / 'timeline.json').write_text(json.dumps(sub), encoding='utf-8')
-                    token = _stack.set(_stack.get() + (o['timeline'].replace('\\', '/'),))
+                    # Built beside the cache folder and swapped in when complete: a process that found the old frames
+                    # fresh before the inputs changed keeps finding frames while this one renders.
+                    part = folder.with_name(f'{key}.part-{uuid.uuid4().hex[:8]}'); part.mkdir(parents=True)
                     try:
-                        render(folder / 'timeline.json', folder / 'render', stream=False, root=root)
+                        sub = {k: v for k, v in sub.items() if k != 'audio'}   # a comp's sound is not mixed
+                        (part / 'timeline.json').write_text(json.dumps(sub), encoding='utf-8')
+                        token = _stack.set(_stack.get() + (o['timeline'].replace('\\', '/'),))
+                        try:
+                            render(part / 'timeline.json', part / 'render', stream=False, root=root)
+                        finally:
+                            _stack.reset(token)
+                        manifest = json.loads((part / 'render' / 'input-manifest.json').read_text(encoding='utf-8'))
+                        (part / 'comp.json').write_text(json.dumps({'timeline': o['timeline'], 'implementation': implementation,
+                                                                    'stats': _stats(root, manifest)}), encoding='utf-8')
+                        _swap(part, folder)
                     finally:
-                        _stack.reset(token)
-                    manifest = json.loads((folder / 'render' / 'input-manifest.json').read_text(encoding='utf-8'))
-                    (folder / 'comp.json').write_text(json.dumps({'timeline': o['timeline'], 'implementation': implementation,
-                                                                  'stats': _stats(root, manifest)}), encoding='utf-8')
+                        shutil.rmtree(part, ignore_errors=True)   # gone after the swap; left only by a failed build
         c = sub['canvas']; clip_id = f'comp-{key}'
         out['clips'][clip_id] = {'frames_dir': (folder / 'render' / 'frames').relative_to(root).as_posix(), 'n': c['frames'],
                                  'fps': c['fps'], 'w': c['w'], 'h': c['h'], 'pattern': '%05d.png'}

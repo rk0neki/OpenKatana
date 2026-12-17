@@ -1,6 +1,7 @@
 """Audio is read and mixed a block at a time (audit: full-track in-memory decoding). The streamed peaks, noise floor,
 sample mix, stems and audio-reactive signal must equal, bit for bit, what processing whole tracks at once gives, and
 memory must stay bounded however long the edit."""
+import hashlib
 import shutil
 import subprocess
 import tempfile
@@ -122,6 +123,7 @@ class StreamingTests(unittest.TestCase):
             members = [s for s, r in zip(tracks, roles) if r == role] + [w for _n, w, r in returns if r == role]
             with self.subTest(stem=role):
                 self.assertEqual((self.root / info['path']).read_bytes(), self._reference_wav(sum(members) * .8, f'stem-{role}'))
+                self.assertEqual(info['sha256'], hashlib.sha256((self.root / info['path']).read_bytes()).hexdigest())
         self.assertEqual(stems['effects']['buses'], ['slap']); self.assertEqual(stems['other']['buses'], ['room'])
 
     def test_the_audio_reactive_signal_and_measurements_match(self):
@@ -139,6 +141,17 @@ class StreamingTests(unittest.TestCase):
         levels = 20 * np.log10(np.maximum(1e-9, np.sqrt(np.mean(x[:m * win].reshape(m, win).astype(np.float64) ** 2, axis=1))))
         with mock.patch.object(A, 'BLOCK', 7000):   # blocks that do not hold a whole number of 50 ms windows
             self.assertEqual(A._noise_floor(p), round(float(np.clip(np.percentile(levels, 10) + 1, -80, -20)), 1))
+
+    def test_an_error_while_reading_stops_ffmpeg_with_its_children(self):
+        """Leaving a stream with an exception stops FFmpeg through render.stop_process, which on Windows also stops the
+        real FFmpeg a package manager's shim started."""
+        from openkatana import render
+        real = render.stop_process
+        with mock.patch.object(render, 'stop_process', side_effect=real) as stop, self.assertRaises(RuntimeError):
+            with A._Stream(['ffmpeg', '-v', 'error', '-i', self.root / 'music.wav', '-f', 'f32le', '-']) as stream:
+                stream.read(100); raise RuntimeError('stop reading')
+        stop.assert_called_once()
+        self.assertIsNotNone(stream.process.returncode)
 
     def test_a_failing_decoder_raises_and_leaves_no_raw_file(self):
         (self.root / 'broken.wav').write_bytes(b'RIFF')

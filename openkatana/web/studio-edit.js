@@ -74,8 +74,8 @@
   }
   if (window.OPENKATANA_HOSTED) $('versions').hidden = true;   // the hosted server keeps no saved versions to browse
 
-  // ---- Review checks: with strict review mode on, Render waits for every check gates.checklist lists. Studio runs the
-  // two it can, frames across a clip's source and frames across the saved version, with the tools an agent uses
+  // ---- Review checks: with strict review mode on, an agent's render waits for every check gates.checklist lists;
+  // Studio's Render goes ahead and the job records the open ones. Studio runs the two it can, frames across a clip's source and frames across the saved version, with the tools an agent uses
   // (preview_source, preview_timeline), so they are recorded the same way, and shows the frames it made. The other
   // checks are listed with the agent tool that does them. Nothing here turns strict mode off or skips a check.
   const RUNS = {inspect: 'Look at the source', preview: 'Preview the saved version'};
@@ -92,9 +92,9 @@
     box.replaceChildren();
     $('reviewCount').textContent = !data.strict ? 'off' : open.length ? `${open.length} open` : 'all done';
     $('reviewIntro').textContent = !data.strict
-      ? 'Strict review mode is off for this project, so a render needs no review checks. An agent turns it on with set_review_policy.'
-      : open.length ? 'Strict review mode is on: Render waits until every check below is done. Studio does the source and preview checks itself and shows the frames; the rest need the agent tool named.'
-        : 'Every review check is done for the saved version. Render is allowed.';
+      ? 'Strict review mode is off for this project. An agent turns it on with set_review_policy; agents then do these checks before they render.'
+      : open.length ? 'Strict review mode is on: an agent cannot render until every check below is done. You can render from here anyway to see the result; the render records which checks were open. Studio does the source and preview checks itself and shows the frames; the rest need the agent tool named.'
+        : 'Every review check is done for the saved version.';
     for (const check of open) {
       if (check.kind === 'inspect' && shown.has(check.asset)) continue;   // one source used by several clips
       shown.add(check.asset);

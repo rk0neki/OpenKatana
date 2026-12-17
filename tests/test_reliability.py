@@ -99,7 +99,7 @@ class JobStartTests(ProjectCase):
         self.assertEqual(jobs.status(self.root, job['id'])['state'], 'interrupted')
         self.assertEqual((folder / 'job.json').read_bytes(), before)
 
-    def test_strict_review_blocks_every_render_entry_point(self):
+    def test_strict_review_blocks_agent_renders(self):
         from openkatana import gates, jobs
         from openkatana.agent_api import AgentAPI
         popen = self.popen()
@@ -110,6 +110,21 @@ class JobStartTests(ProjectCase):
             AgentAPI(self.base).start_render('p', 'strict')
         popen.assert_not_called()
         self.assertFalse((self.root / '.openkatana/jobs').exists() and any((self.root / '.openkatana/jobs').iterdir()))
+
+    def test_a_person_rendering_from_studio_is_not_held_back_and_the_job_records_the_open_checks(self):
+        from openkatana import gates, jobs, projects
+        popen = self.popen()
+        gates.set_strict(self.root, True)
+        still_open = gates.missing(self.root, projects.state(self.root))
+        self.assertTrue(still_open)
+        job = jobs.submit_render(self.root, 'person', {}, review='record')
+        popen.assert_called_once()
+        self.assertEqual(job['review_checks_open'], still_open)
+        self.assertEqual(json.loads((jobs.folder(self.root, job['id']) / 'job.json').read_text(encoding='utf-8'))['review_checks_open'], still_open)
+        gates.set_strict(self.root, False)
+        self.assertNotIn('review_checks_open', jobs.submit_render(self.root, 'relaxed', {}, review='record'))
+        with self.assertRaises(ValueError):
+            jobs.submit_render(self.root, 'other', {}, review='skip')
 
     def test_a_reference_plan_is_checked_on_the_snapshot_that_is_rendered(self):
         from openkatana import jobs, projects
@@ -158,6 +173,39 @@ class FileRecordTests(ProjectCase):
         listed = next(a for a in projects.state(self.root)['assets'] if a['id'] == asset['id'])
         self.assertEqual(listed['provenance'], origin)
         self.assertEqual(json.loads((self.root / asset['clip']['frames_dir'] / 'comfy-origin.json').read_text()), origin)
+
+
+class BatchImportTests(ProjectCase):
+    EXCERPTS = [{'start': 0, 'duration': .1}, {'start': .1, 'duration': .1}]
+
+    def batch(self, api, request_id='batch'):
+        return api.import_media_batch('p', str(self.base / 'a.png'), self.EXCERPTS, request_id)
+
+    def test_a_repeat_made_while_a_batch_imports_waits_for_its_result(self):
+        from openkatana.agent_api import AgentAPI
+        started, go, calls = threading.Event(), threading.Event(), []
+        def slow(api, project_id, source, rights, source_sha256, **excerpt):
+            calls.append(excerpt); started.set(); go.wait(10); return {'id': f'asset-{len(calls)}'}
+        results = {}
+        with mock.patch.object(AgentAPI, '_import_media', slow):
+            first = threading.Thread(target=lambda: results.update(first=self.batch(AgentAPI(self.base)))); first.start()
+            self.assertTrue(started.wait(10))
+            repeat = threading.Thread(target=lambda: results.update(repeat=self.batch(AgentAPI(self.base)))); repeat.start()
+            repeat.join(.5); self.assertTrue(repeat.is_alive(), 'the repeat returned while the batch was still importing')
+            go.set(); first.join(10); repeat.join(10)
+        self.assertEqual(len(calls), 2)   # imported once
+        self.assertEqual(results['repeat'], results['first'])
+        self.assertEqual((results['repeat']['state'], len(results['repeat']['assets'])), ('succeeded', 2))
+
+    def test_a_batch_whose_importer_stopped_is_reported_interrupted(self):
+        from openkatana.agent_api import AgentAPI
+        def stops(api, project_id, source, rights, source_sha256, **excerpt):
+            raise KeyboardInterrupt   # the program is stopped part-way: its receipt still says running
+        with mock.patch.object(AgentAPI, '_import_media', stops), self.assertRaises(KeyboardInterrupt):
+            self.batch(AgentAPI(self.base))
+        again = self.batch(AgentAPI(self.base))
+        self.assertEqual((again['state'], again['assets']), ('interrupted', []))
+        self.assertIn('not automatically restarted', again['note'])
 
 
 class StudioApiTests(ProjectCase):
@@ -209,13 +257,17 @@ class StudioApiTests(ProjectCase):
         self.assertEqual((status, [j['state'] for j in listed]), (200, ['running']))
         self.assertEqual((folder / 'job.json').read_bytes(), before)
 
-    def test_render_refuses_unknown_options_and_strict_review_blockers(self):
+    def test_render_refuses_unknown_options_and_records_open_review_checks(self):
         from openkatana import gates
         status, value = self.call('render', {'workerz': 2})
         self.assertEqual(status, 400); self.assertIn('Unknown render option: workerz', value['error'])
         gates.set_strict(self.root, True)
-        status, value = self.call('render', {})
-        self.assertEqual(status, 400); self.assertIn('Strict review mode', value['error'])
+        with mock.patch('subprocess.Popen') as popen:
+            popen.return_value.pid = os.getpid()
+            status, job = self.call('render', {})
+        self.assertEqual(status, 200); popen.assert_called_once()   # a person sees the result; the job says what was open
+        self.assertTrue(job['review_checks_open'])
+        self.assertTrue(all(isinstance(text, str) for text in job['review_checks_open']))
 
     def test_render_settings_reach_the_job_and_progress_is_reported(self):
         from openkatana import jobs

@@ -28,6 +28,7 @@ TOOLS += ('preview_effect',)
 TOOLS += ('frame_comments','video_scopes','check_template','render_batch','track_object','auto_reframe','transcript_edit')
 TOOLS += ('match_color',)
 MEDIA={'.png','.jpg','.jpeg','.webp','.mp4','.mov','.mkv','.webm','.avi','.mxf','.wav','.mp3','.m4a','.flac','.ogg','.aac','.ttf','.otf','.ttc','.woff','.woff2'}
+BATCH_WAIT=1800   # seconds a repeated import_media_batch request waits while the first one is still importing
 
 class AgentAPI:
     def __init__(self,workspace):self.workspace=Path(workspace).resolve()
@@ -758,7 +759,8 @@ class AgentAPI:
     def set_review_policy(self,project_id:str,strict:bool,require_motion:bool|None=None) -> dict:
         """Optional strict mode: start_render then refuses until every source used by the timeline was inspected
         (preview_source / source_contact_sheet) and the current revision was previewed (preview_timeline); with
-        require_motion also until revise_motion measured the current revision against a reference."""
+        require_motion also until revise_motion measured the current revision against a reference. A person rendering
+        from Studio is not held back: that render records the checks still open."""
         from .gates import set_strict,missing
         if not isinstance(strict,bool):raise ContractError('strict must be true or false')
         if require_motion is not None and not isinstance(require_motion,bool):raise ContractError('require_motion must be true or false')
@@ -908,7 +910,7 @@ class AgentAPI:
         return audit_plan(root,edit)
 
     def import_media_batch(self,project_id:str,source:str,excerpts:list[dict],request_id:str,rights:str='review_pending') -> dict:
-        """Import 1..32 excerpts, hashing a large source once. Each excerpt has start/duration and optional max_width/audio_only. Repeated request IDs return recorded partial/completed results without duplicating imports."""
+        """Import 1..32 excerpts, hashing a large source once. Each excerpt has start/duration and optional max_width/audio_only. Repeated request IDs return recorded partial/completed results without duplicating imports; a repeat made while the batch is still importing waits for it."""
         from .contracts import fields
         root=self._project(project_id);projects.state(root);source=self._source(source)
         if not isinstance(excerpts,list) or not 1<=len(excerpts)<=32:raise ContractError('Supply 1..32 excerpts')
@@ -920,27 +922,33 @@ class AgentAPI:
         signature={'source':str(source),'excerpts':excerpts,'rights':rights};key=uuid.uuid5(uuid.NAMESPACE_URL,str(root)+'/batch/'+request_id).hex
         path=root/'.openkatana/import-batches'/key/'receipt.json'
         from .locks import exclusive,lock_file
-        # Checking for an earlier batch and recording this one are one step, so two callers never both import.
-        with exclusive(lock_file(root,'batch-'+key),'Another program is starting this import request; retry in a moment'):
+        # The whole batch holds its request's lock: two callers never both import, and a repeat made while it runs waits
+        # for the finished receipt instead of reading one that is still empty.
+        with exclusive(lock_file(root,'batch-'+key),'Another program is still importing this request; ask again when it '
+                       'finishes',wait=BATCH_WAIT):
             if path.exists():
                 previous=json.loads(path.read_text(encoding='utf-8'))
                 if previous['request']!=signature:raise ContractError('Request ID already used with different import arguments')
+                if previous['state']=='running':   # the lock is free, so the program importing it stopped part-way
+                    previous.update(state='interrupted',note='The import stopped before it finished; inspect recorded assets. '
+                                    'This request is not automatically restarted.')
+                    write_json(path,previous)
                 return previous
             stat=source.stat();fingerprint=(stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
             result={'request':signature,'source_sha256':None,'state':'running','assets':[]}
             write_json(path,result)
-        try:
-            sha=digest(source);result['source_sha256']=sha;write_json(path,result)
-            for e in excerpts:
+            try:
+                sha=digest(source);result['source_sha256']=sha;write_json(path,result)
+                for e in excerpts:
+                    stat=source.stat()
+                    if (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)!=fingerprint:raise ContractError('Source changed during batch import')
+                    asset=self._import_media(project_id,str(source),rights=rights,source_sha256=sha,**e)
+                    result['assets'].append(asset);write_json(path,result)
                 stat=source.stat()
                 if (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)!=fingerprint:raise ContractError('Source changed during batch import')
-                asset=self._import_media(project_id,str(source),rights=rights,source_sha256=sha,**e)
-                result['assets'].append(asset);write_json(path,result)
-            stat=source.stat()
-            if (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)!=fingerprint:raise ContractError('Source changed during batch import')
-            result['state']='succeeded'
-        except Exception as e:result.update(state='failed',error=str(e),note='Inspect recorded assets; this request is not automatically restarted.')
-        write_json(path,result);return result
+                result['state']='succeeded'
+            except Exception as e:result.update(state='failed',error=str(e),note='Inspect recorded assets; this request is not automatically restarted.')
+            write_json(path,result);return result
 
     def get_render(self,project_id:str,job_id:str) -> dict:
         """Read a recorded render status and output path, also after MCP reconnects. Never resubmits."""

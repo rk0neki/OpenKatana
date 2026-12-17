@@ -635,7 +635,8 @@ For text behind a subject, add a text layer with `phase:"back"` and set `fx.cuto
 
 Review a matte with `review_mask` (sheets every 0.25 s plus the last frame, coverage, region count and flags; record
 `accept: true/false`). In strict review mode a timeline that renders a clip's matte (cutout, outline, contour,
-contour_glow, cut-out stickers) is refused until that exact matte is accepted. `analyze_clip masks` with
+contour_glow, cut-out stickers) is refused for an agent's render until that exact matte is accepted (Studio's
+Render goes ahead and records the review as open). `analyze_clip masks` with
 `{"mode": "refine", "grow": px, "fill_holes": true, "keep_largest": true, "smooth": frames, "feather": px}` writes a
 refined copy of the current matte.
 

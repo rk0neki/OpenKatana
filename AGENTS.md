@@ -48,6 +48,10 @@ frame blending), Blur & Sharpen, Stylize (RGB split, Motion Tile, Mosaic and mor
 Generate (Fractal Noise, Advanced Lightning, Radio Waves, gradients and more). Packs live in `openkatana/web/fx_*.js` with validation in
 `openkatana/fx_*.py`; add new effects the same way.
 
+Eight tools added since bring the total to 83: `frame_comments`, `video_scopes`,
+`check_template`, `render_batch`, `track_object`, `auto_reframe`, `transcript_edit`
+and `match_color` (docs/TOOLS.md lists every tool).
+
 One rule from the user always applies: analyse every reference video at 60 fps,
 never lower, so every motion is caught (whips, flashes, one-frame cuts, shakes,
 blur trails, speed ramps and the shape of every ease). A source shot at a lower
