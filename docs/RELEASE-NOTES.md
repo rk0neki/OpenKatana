@@ -37,10 +37,11 @@ Defaults are unchanged: a timeline that uses none of the new fields renders pixe
 
 - Overlay transforms, feathered Bezier masks, track mattes, masked adjustment layers, nested timelines (comps) and
   keyframed cameras ([Timeline](TIMELINE.md)).
-- LUTs, curves, `match_color` and `video_scopes`.
-- Per-track audio processing: keyframed volume and pan, a de-esser, echo and reverb sends, stems and audio-reactive
-  values. Audio is read a second at a time: one minute of three ducked tracks peaked at 3.8 MB of memory instead of
-  252.8 MB, with identical output.
+- A colour pack: `local_lut` (`.cube` LUTs), `local_curves` (RGB curves) and `local_lift_gamma_gain`, plus
+  `match_color` and `video_scopes`.
+- Per-track audio processing: keyframed volume and pan, EQ (up to 8 bands), high-pass and low-pass filters, a
+  compressor, denoise, a de-esser, echo and reverb sends, stems and audio-reactive values. Audio is read a second at
+  a time: one minute of three ducked tracks peaked at 3.8 MB of memory instead of 252.8 MB, with identical output.
 - `track_object`, a follow camera, `auto_reframe`, and text and stickers pinned to tracked objects.
 - [Templates](TEMPLATES.md) (`.oktemplate` packages, `check_template`, `render_batch`), [GLSL shader plugins](SHADERS.md)
   and captions aligned to supplied lyrics.

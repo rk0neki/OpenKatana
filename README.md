@@ -60,8 +60,9 @@ A 24-second product film with procedural 3D objects, choreographed cameras, anim
   proxies, an effect inspector with a keyframe curve editor, frame-pinned comments your agent answers, editing by
   transcript, and a Review checks panel.
 - **Compositing, colour, audio and tracking**: transforms, masks, track mattes, nested timelines and camera keys; LUTs,
-  curves and `match_color`; per-track audio processing, stems and audio-reactive values; `track_object`, a follow
-  camera, `auto_reframe`, and text and stickers pinned to tracked objects. Plus [templates and batches](docs/TEMPLATES.md),
+  curves, lift/gamma/gain and `match_color`; per-track EQ, filters, compressor, denoise and de-esser, stems and
+  audio-reactive values; `track_object`, a follow camera, `auto_reframe`, and text and stickers pinned to tracked
+  objects. Plus [templates and batches](docs/TEMPLATES.md),
   [GLSL shader plugins](docs/SHADERS.md) and captions aligned to lyrics.
 - **Eight new tools**, 83 in all: `frame_comments`, `video_scopes`, `check_template`, `render_batch`, `track_object`,
   `auto_reframe`, `transcript_edit` and `match_color`.
