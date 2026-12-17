@@ -7,17 +7,20 @@ nodes. This page is generated from the tool catalog by
 For exact signatures and types, run `openkatana tools`. Each section links to the
 guide with details and limits. Parameters ending in `?` are optional.
 
-## New in 0.1.3
+## New in 0.2.0
 
-- `preview_effect`: See ONE timeline effect before using it: a short mp4 and a 6-frame contact sheet of a shot with only that effect.
-- Distort pack, set in the timeline ([Timeline](TIMELINE.md)): `local_wave_warp`, `local_ripple`, `local_shockwave`, `local_twirl`, `local_bulge`, `local_polar`, `local_kaleidoscope` and `local_mirror`, with the standard parameter names, eased keyframes, edges and high quality.
-- Light pack: `local_deep_glow`, `local_lens_flare`, `local_light_rays` and `local_light_sweep`.
-- Time pack: `local_echo`, `local_time_displacement`, `local_posterize_time` and `local_frame_blend`; each reads other frames of its own shot.
-- Blur & Sharpen pack: `local_gaussian_blur`, `local_directional_blur`, `local_radial_blur`, `local_camera_lens_blur`, `local_unsharp_mask`, `local_channel_blur`, `local_tilt_shift`.
-- Stylize pack: `local_rgb_split`, `local_motion_tile`, `local_find_edges`, `local_emboss`, `local_mosaic`, `local_scatter`.
-- Generate pack: `local_fractal_noise`, `local_cell_pattern`, `local_gradient_ramp`, `local_four_color_gradient`, `local_grid`, `local_radio_waves`, `local_lightning`.
-- ComfyUI: a seventh saved App, **06 Preview an effect**; `examples/effects_reel.py` reproduces the README reel.
-- Recipes for every effect are in the [effects playbook](EFFECTS-PLAYBOOK.md); `preview_effect` shows any of them in ComfyUI or to an agent.
+- `frame_comments`: Review comments pinned to a frame of the saved edit, optionally at a point (x, y in 0..1): the person adds them in Studio's preview, the agent reads and answers them here.
+- `video_scopes`: Read a still or video frames (1..6 times, default [0]) on scopes: luma waveform, RGB parade, vectorscope with 75% bar targets and the skin-tone line, and histogram, as one picture per time, plus the numbers: luma levels, crushed and clipped percentages, per-channel clipping, the share outside broadcast 16..235, saturation and the colour cast.
+- `check_template`: Check a template (a folder with template.json and files/, or a .oktemplate file): its params, slots and files, and with rows (or a .csv/.json rows_file) each row's values and media.
+- `render_batch`: Make one project per row from a template (project_prefix-<row id or number>), fill and save its timeline, and queue its render: max_parallel renders of the batch run at once (one shared queue), by priority.
+- `track_object`: Track a box ([x, y, w, h] in source pixels, drawn on source frame `start`) through a clip of the saved timeline (or an imported image/video asset id) and write tracks/<name>.json in the face-track format.
+- `auto_reframe`: Propose the saved timeline at another size (e.g. 1080x1920 from 16:9): shots whose clip has a track (clip `faces`, from track_object or a face track) get a `follow` camera that pans to keep the subject in the picture, smoothed over `smooth` seconds and still within `deadband`; face-locked shots keep their lock; others are centred.
+- `transcript_edit`: Cut a talking-head recording (an imported video asset) by editing its transcript (a words file from transcribe_audio, project path or absolute).
+- `match_color`: Propose a grade that brings one shot (source: a video or still) to another's levels and colour balance (reference), read from frames at the given times (1..6 each, default [0]).
+- Render options for `start_render`: `workers`, `stream`, `encoder` and `gpu`, a queue with priorities and a memory budget, and ProRes and DNxHR masters ([Rendering](RENDERING.md)).
+- Timeline ([Timeline](TIMELINE.md)): overlay transforms, feathered masks, track mattes, masked adjustment layers, nested timelines and camera keys; LUTs and curves; per-track audio processing, stems and audio-reactive values; text and stickers pinned to tracked objects.
+- Templates and batches ([Templates](TEMPLATES.md)) and GLSL shader plugins ([Shader plugins](SHADERS.md)).
+- Studio ([Studio](STUDIO.md)): live updates, undo and redo, timeline lanes, an effect inspector with a curve editor, frame comments, transcript editing and a Review checks panel.
 
 ## Areas
 
@@ -76,7 +79,7 @@ Guide: [Timeline](TIMELINE.md) · [Release tools](RELEASE-TOOLS.md)
 | `save_timeline` | Save the agent's authored timeline; pass the revision from get_project (null for first save). | `project_id`, `timeline`, `revision` |
 | `edit_timeline` | Propose or atomically save RFC 6902 timeline operations against an exact revision. | `project_id`, `operations`, `revision`, `save?` |
 | `preview_timeline` | See actual rendered frames of the saved timeline, including text/masks/camera/effects. | `project_id`, `frames` |
-| `auto_reframe` | Propose the saved timeline at another size (e.g. | `project_id`, `width`, `height`, `smooth?`, `deadband?`, `ly?` |
+| `auto_reframe` | Propose the saved timeline at another size (e.g. 1080x1920 from 16:9): shots whose clip has a track (clip `faces`, from track_object or a face track) get a `follow` camera that pans to keep the subject in the picture, smoothed over `smooth` seconds and still within `deadband`; face-locked shots keep their lock; others are centred. | `project_id`, `width`, `height`, `smooth?`, `deadband?`, `ly?` |
 | `transcript_edit` | Cut a talking-head recording (an imported video asset) by editing its transcript (a words file from transcribe_audio, project path or absolute). | `project_id`, `words`, `asset`, `text?`, `ranges?`, `remove_fillers?`, `fillers?`, `max_gap?`, `pad?`, `offset?`, `fps?`, `width?`, `height?`, `audio?` |
 
 ## Templates and batches

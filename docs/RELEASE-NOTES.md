@@ -1,3 +1,80 @@
+# OpenKatana 0.2.0
+
+Faster renders when you ask for them, editing in Studio, compositing, colour, audio and tracking, and projects that no
+longer lose work when several programs use them. 83 shared tools (eight new), 96 Comfy nodes and seven saved Apps.
+Defaults are unchanged: a timeline that uses none of the new fields renders pixel for pixel as before (checked on the
+240-frame bench timeline).
+
+## Rendering
+
+- `workers` (1-32 or `auto`) draws frames in several browsers at once and delivers them in order; frames, frame trace
+  and video are byte-identical for any worker count. On a 240-frame 1080x1920, 60 fps timeline (Windows 11, 16
+  threads, RTX 3060 Laptop GPU) the default render ran at 3.7 fps and `workers=6` with `stream` at 9.2 fps.
+  `render_page` and `render_composition` take `workers` too.
+- `stream` pipes frames straight into FFmpeg: the bench render used 3.5 MB of disk instead of 716 MB, with the same
+  video bytes.
+- `encoder`: libx264 (default), `auto`, NVENC (H.264, HEVC, AV1), Quick Sync, AMF, VideoToolbox and SVT-AV1. Every
+  render runs a test encode first; if it fails, the render uses libx264 and the receipt says why. AV1 NVENC, AV1
+  Quick Sync, AMF and VideoToolbox were not tested on hardware.
+- `gpu`: opt-in GPU rasterization. It gives no speed-up for the per-pixel effects; the receipt records the renderer.
+- A render queue with priorities and a memory budget, ProRes and DNxHR delivery masters, `render_batch`, and render QA
+  that also checks localised and red flashes, text contrast and overlap, A/V sync and clipping.
+- Studio's render settings panel and the `OPENKATANA_RENDER_*` and `OPENKATANA_ENCODER` variables set the same
+  options. [Rendering](RENDERING.md) has the measurements.
+
+## Studio
+
+- Live updates when an agent or another program changes the project, and saved versions with undo and redo.
+- Timeline lanes (roll, trim, move, razor, snapping), title drag, sticker handles, safe zones, scopes, track and matte
+  overlays, preview proxies, and an effect inspector with a keyframe curve editor.
+- Frame-pinned comments your agent reads and answers (`frame_comments`), and editing by transcript (`transcript_edit`).
+- Studio edits the timeline as written: native syntax, beats, palettes, looks and notes are kept. It refuses to save
+  or render while the JSON box holds text that was not applied.
+- A Review checks panel lists strict review mode's open checks and runs the source and preview checks. Studio's Render
+  does not wait for them: the job records which checks were open. Agents' renders still wait.
+
+## Compositing, colour, audio and tracking
+
+- Overlay transforms, feathered Bezier masks, track mattes, masked adjustment layers, nested timelines (comps) and
+  keyframed cameras ([Timeline](TIMELINE.md)).
+- LUTs, curves, `match_color` and `video_scopes`.
+- Per-track audio processing: keyframed volume and pan, a de-esser, echo and reverb sends, stems and audio-reactive
+  values. Audio is read a second at a time: one minute of three ducked tracks peaked at 3.8 MB of memory instead of
+  252.8 MB, with identical output.
+- `track_object`, a follow camera, `auto_reframe`, and text and stickers pinned to tracked objects.
+- [Templates](TEMPLATES.md) (`.oktemplate` packages, `check_template`, `render_batch`), [GLSL shader plugins](SHADERS.md)
+  and captions aligned to supplied lyrics.
+
+## Reliability
+
+- Studio, the CLI, MCP and render jobs no longer lose each other's saves. Project, review, identity, plan, storyboard
+  and batch-import records are written under an operating-system lock that is released if a program crashes, and a
+  crash mid-save no longer blocks later saves.
+- Render jobs: two starts of one request no longer race, a reused request ID with different options is refused, and a
+  worker that died while queued shows as interrupted.
+- A failed render always stops FFmpeg (with its child processes on Windows) and leaves no partial video. Render QA
+  reads the video a frame at a time instead of holding it in memory.
+- `validate_timeline` writes nothing to the project. Comps and preview proxies are built once, beside the files a
+  reader may still be using.
+- The hosted worker image pins Playwright 1.64.1, whose driver works inside the gVisor sandbox.
+
+## Tools
+
+Eight new tools, 83 in all, each also a ComfyUI node: `frame_comments`, `video_scopes`, `check_template`,
+`render_batch`, `track_object`, `auto_reframe`, `transcript_edit` and `match_color`.
+
+## Behaviour changes
+
+- A reused `request_id` with different render options is an error instead of returning the earlier job.
+- Studio refuses to save or render while the JSON box holds text that was not applied.
+- Strict review mode holds back agents' renders; Studio's Render records the open checks instead.
+
+## Not included
+
+Alpha export; indexed video decoding; local stem separation and generative ComfyUI workflows run from Studio (both
+need models, which OpenKatana never downloads); the colour pack in the HDR route; workers or GPU for `render_scene3d`
+and HDR finishing; and streaming outside timeline renders. See [limits](CAPABILITY-GAPS.md).
+
 # OpenKatana 0.1.3
 
 Six compositing effect packs, written as code: Distort, Light, Time, Blur & Sharpen, Stylize and Generate (36 new

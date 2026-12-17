@@ -1,10 +1,10 @@
 # Development plan
 
-This tree, still versioned 0.1.3, has 83 shared MCP/CLI operations, local
+Version 0.2.0 has 83 shared MCP/CLI operations, local
 Studio, timeline editing, audio, responsive compositions/plugins, advanced text,
 WebGL and optional Blender authoring, HDR finishing and Comfy model workflows.
 
-Added since the 0.1.3 release (not yet released, each with tests and docs):
+Added in 0.2.0 (each with tests and docs):
 
 - Rendering: parallel workers (also for page renders and compositions), streamed encoding, hardware encoders, ProRes
   and DNxHR delivery masters, a render queue with a memory budget, and batches ([RENDERING](RENDERING.md)).

@@ -4,10 +4,10 @@
 
 # OpenKatana
 
-OpenKatana is an independent, open-source **editing engine your AI agent drives: your photos, footage and music in, a finished edit out; cuts, transitions, motion, typography and music in one shared project, all made with code.** Inspired by Higgsfield's Katana, built with the Comfy Developer Platform, with local open-weights workflows and optional authorized API models. **Version 0.1.3** [#OpenSourceHiggsfield](https://comfy.org/open-source-higgsfield/).
+OpenKatana is an independent, open-source **editing engine your AI agent drives: your photos, footage and music in, a finished edit out; cuts, transitions, motion, typography and music in one shared project, all made with code.** Inspired by Higgsfield's Katana, built with the Comfy Developer Platform, with local open-weights workflows and optional authorized API models. **Version 0.2.0** [#OpenSourceHiggsfield](https://comfy.org/open-source-higgsfield/).
 
 [![Comfy Registry](https://img.shields.io/badge/Comfy_Registry-OpenKatana-00A67E)](https://registry.comfy.org/nodes/openkatana)
-[![Release v0.1.3](https://img.shields.io/badge/release-v0.1.3-blue)](https://github.com/rk0neki/OpenKatana/releases/tag/v0.1.3)
+[![Release v0.2.0](https://img.shields.io/badge/release-v0.2.0-blue)](https://github.com/rk0neki/OpenKatana/releases/tag/v0.2.0)
 [![83 tools](https://img.shields.io/badge/tools-83-6f42c1)](docs/TOOLS.md)
 [![CI](https://github.com/rk0neki/OpenKatana/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rk0neki/OpenKatana/actions/workflows/ci.yml)
 [![Tested on Windows, macOS and Linux](https://img.shields.io/badge/tested_on-Windows_%7C_macOS_%7C_Linux-blue)](https://github.com/rk0neki/OpenKatana/actions/workflows/ci.yml)
@@ -49,7 +49,29 @@ A 24-second product film with procedural 3D objects, choreographed cameras, anim
   eases and antialiasing, each as a few lines of [timeline JSON](docs/TIMELINE.md).
 - **Open and local.** Apache-2.0, runs on your machine, no account. Models are optional and installed separately.
 
-## New in 0.1.3: six effect packs for distortion, light, time, blur, stylize and generators
+## New in 0.2.0: faster renders, editing in Studio, compositing and safer projects
+
+- **Faster renders, when you ask for them.** `workers` draws frames in several browsers at once (2.2-2.5x on the test
+  laptop, with identical frames and video), `stream` pipes them straight into FFmpeg (3.5 MB of disk instead of 716 MB
+  for the bench render), and `encoder` picks NVENC, Quick Sync, AMF, VideoToolbox or SVT-AV1, falling back to libx264.
+  Also a render queue with priorities and a memory budget, and ProRes and DNxHR masters. See [Rendering](docs/RENDERING.md).
+- **Edit in Studio** ([guide](docs/STUDIO.md)): live updates, saved versions with undo and redo, timeline lanes (roll,
+  trim, move, razor, snapping), title drag, sticker handles, safe zones, scopes, track and matte overlays, preview
+  proxies, an effect inspector with a keyframe curve editor, frame-pinned comments your agent answers, editing by
+  transcript, and a Review checks panel.
+- **Compositing, colour, audio and tracking**: transforms, masks, track mattes, nested timelines and camera keys; LUTs,
+  curves and `match_color`; per-track audio processing, stems and audio-reactive values; `track_object`, a follow
+  camera, `auto_reframe`, and text and stickers pinned to tracked objects. Plus [templates and batches](docs/TEMPLATES.md),
+  [GLSL shader plugins](docs/SHADERS.md) and captions aligned to lyrics.
+- **Eight new tools**, 83 in all: `frame_comments`, `video_scopes`, `check_template`, `render_batch`, `track_object`,
+  `auto_reframe`, `transcript_edit` and `match_color`.
+- **Safer projects**: Studio, the CLI, MCP and render jobs no longer lose each other's saves, a crash mid-save no longer
+  blocks later saves, a failed render always stops FFmpeg and cleans up, and audio is read a second at a time.
+
+Defaults are unchanged: a timeline that uses none of the new options renders pixel for pixel as before. The
+[release notes](docs/RELEASE-NOTES.md) list everything.
+
+## 0.1.3: six effect packs for distortion, light, time, blur, stylize and generators
 
 [![Twirl, Polar Coordinates, Kaleidoscope, Lens Flare, Light Rays, Echo, RGB Split and Advanced Lightning, rendered by OpenKatana](docs/assets/effect-packs.gif)](docs/assets/effect-packs.mp4)
 
@@ -127,7 +149,7 @@ Render to video, a 3D starter and any of the 83 tools. Run it from App mode and
 Studio opens in its own window.
 
 OpenKatana includes seven saved Apps: **Full workflow**, plus **Open Studio**, **All tools**, **Make a 3D scene**, **Background job**,
-**Video to edit** and **Preview an effect**. The integration offers 88 nodes for its tools plus project,
+**Video to edit** and **Preview an effect**. The integration offers 96 nodes for its tools plus project,
 job and media helpers.
 
 Connect a local model's image frames or video output to **Import media → Make edit
