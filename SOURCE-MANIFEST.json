@@ -515,7 +515,7 @@
     "tests/test_stickers.py": "295ff178e1d9882278c6e98d30e069185009d8b4769399e246199636860d47ad",
     "tests/test_storyboard.py": "690344c06bad5ee4b4ea274497fdac8424628fc60a6de814c67cb7872fecfcb3",
     "tests/test_studio.py": "c914490b67098f8a1ebf835f58013e3a55f0082d8d6315c9a705c29ece4409a5",
-    "tests/test_studio_editing.py": "166da041ea777fa882f1af94fb13761e0fd09a166dbbc2b4adbfe8b47f1e450c",
+    "tests/test_studio_editing.py": "9b5727ac781a70192f6a85f305509db775e1da421e6b2fe4cac51853c5117e88",
     "tests/test_templates.py": "79bd213cb65d3310aeb4f0f39112c2583bf2805d09685434e0e725afc4e0aaa0",
     "tests/test_temporal.py": "8d0d1b1f26a74daa397dd060140c9390f8fd17c1b537851600f240c4b35c3c58",
     "tests/test_text_features.py": "a81276ca96a96e11eaec464ea7a652ce2fed3ff57b15cc017d7a35adfc257dd2",

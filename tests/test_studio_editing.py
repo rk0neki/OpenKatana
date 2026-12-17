@@ -170,6 +170,14 @@ class StudioBrowserTests(StudioCase):
     def js(self, script):
         return self.page.evaluate(script)
 
+    def preview_box(self):
+        """Where the preview picture is on the page. Studio shows the overlay over it once the first frame is drawn,
+        which a slow machine may not have done yet when the page reports it loaded."""
+        self.until("!document.getElementById('guides').hidden && document.getElementById('guides').getBoundingClientRect().width > 0", 30)
+        box = self.page.locator('#guides').bounding_box()
+        self.assertIsNotNone(box)
+        return box
+
     def until(self, expression, timeout=10):
         """Poll an expression (page.wait_for_function would evaluate it as a string, which Studio's CSP forbids)."""
         end = time.monotonic() + timeout
@@ -209,8 +217,7 @@ class StudioBrowserTests(StudioCase):
         self.assertEqual(self.errors, [])
 
     def test_dragging_a_title_moves_it_and_undo_puts_it_back(self):
-        box = self.page.locator('#guides').bounding_box()
-        self.assertIsNotNone(box)
+        box = self.preview_box()
         x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
         self.page.mouse.move(x, y); self.page.mouse.down()
         self.page.mouse.move(x + box['width'] * .2, y - box['height'] * .1, steps=4); self.page.mouse.up()
@@ -248,7 +255,7 @@ class StudioBrowserTests(StudioCase):
         from openkatana import comments
         self.until("document.getElementById('liveState').textContent === 'LIVE'")
         self.page.once('dialog', lambda d: d.accept('soften this edge'))
-        box = self.page.locator('#guides').bounding_box()
+        box = self.preview_box()
         self.page.keyboard.down('Alt'); self.page.mouse.click(box['x'] + box['width'] * .25, box['y'] + box['height'] * .75); self.page.keyboard.up('Alt')
         self.until("document.getElementById('commentList').textContent.includes('soften this edge')")
         [pinned] = comments.listing(self.root)
