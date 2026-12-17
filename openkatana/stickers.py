@@ -74,7 +74,15 @@ def validate(edit, root, frames, fps):
         where = f'stickers[{i}]'
         if not isinstance(ev, dict):
             raise ContractError(f'{where}: expected an object')
-        fields(ev, 'f0 f1 kind n mode step ids size slots avoid rot shadow seed', where)
+        fields(ev, 'f0 f1 kind n mode step ids size sizes slots angles avoid rot shadow seed track track_at size_box lost', where)
+        pinned = 'track' in ev
+        if pinned:
+            from .faces import pin
+            pin(ev, where, {n for c in (edit.get('clips') or {}).values() if isinstance(c, dict) for n in (c.get('tracks') or {})})
+            if 'avoid' in ev:
+                raise ContractError(f'{where}.avoid: a pinned event follows its track; avoid boxes do not apply')
+        elif any(k in ev for k in ('track_at', 'size_box', 'lost')):
+            raise ContractError(f'{where}: track_at, size_box and lost need a track')
         f0 = number(ev.get('f0'), where + '.f0', 0, frames - 1, integer=True)
         number(ev.get('f1'), where + '.f1', f0 + 1, frames, integer=True)
         kind = ev.get('kind', 'graphic')
@@ -104,11 +112,18 @@ def validate(edit, root, frames, fps):
                     raise ContractError(f'{where}.{key}: a nonempty list')
                 for pt in ev[key]:
                     if not isinstance(pt, list) or len(pt) != n_:
-                        raise ContractError(f'{where}.{key}: entries of {n_} numbers (0..1 of the frame)')
+                        raise ContractError(f'{where}.{key}: entries of {n_} numbers '
+                                            + ('(offsets from the track point in box units)' if pinned and key == 'slots' else '(0..1 of the frame)'))
                     for v in pt:
-                        number(v, where + '.' + key, 0, 1)
+                        number(v, where + '.' + key, *((-10, 10) if pinned and key == 'slots' else (0, 1)))
         if 'slots' in ev and len(ev['slots']) < n:
             raise ContractError(f'{where}.slots: at least n ({n}) slots')
+        for key, low, high, unit in (('sizes', 4, 4000, 'px'), ('angles', -3.1416, 3.1416, 'radians')):   # one per sticker
+            if key in ev:
+                if not isinstance(ev[key], list) or len(ev[key]) < n:
+                    raise ContractError(f'{where}.{key}: at least n ({n}) values in {unit}, one per sticker')
+                for v in ev[key]:
+                    number(v, f'{where}.{key}', low, high)
         if 'rot' in ev:
             number(ev['rot'], where + '.rot', 0, 3.1416)
         if 'shadow' in ev and not isinstance(ev['shadow'], bool):

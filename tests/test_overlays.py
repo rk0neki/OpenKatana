@@ -49,7 +49,7 @@ class OverlayTests(unittest.TestCase):
                                ({'type': 'clip', 'clip': 'T', 'f0': 0, 'f1': 6, 'src': 1, 'srcf': 2}, 'src or srcf'),
                                ({'type': 'adjust', 'f0': 0, 'f1': 6}, 'needs a look'),
                                ({'type': 'adjust', 'f0': 0, 'f1': 6, 'look': 'none'}, 'changes the picture'),
-                               ({'type': 'blur', 'f0': 0, 'f1': 6}, 'type "clip" or "adjust"'),
+                               ({'type': 'blur', 'f0': 0, 'f1': 6}, 'type "clip", "comp" or "adjust"'),
                                ({'type': 'clip', 'clip': 'T'}, 'f0 and f1')):
             with self.assertRaisesRegex(ContractError, error, msg=json.dumps(overlay)):
                 validate(self.edit([overlay]), self.root)

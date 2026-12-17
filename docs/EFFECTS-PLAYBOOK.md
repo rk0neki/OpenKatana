@@ -59,6 +59,22 @@ OpenKatana works like a layer-based compositor. Edits in this style are built fr
   - Use speed ramps (`speed` to `speed1`) and freezes.
   - Use optical-flow slow motion (`analyze_clip` operation `retime`), which renders real
     in-between frames instead of blending. Keep it inside one take.
+- **Layers, masks and mattes.** Overlays are compositing tracks ([TIMELINE](TIMELINE.md#compositing-transforms-masks-mattes-and-comps)):
+  - `transform` places a clip or comp layer (picture in picture, slides), with eased keyframes in output frames;
+  - `mask` cuts it to a feathered rectangle, ellipse or animated Bezier path;
+  - `matte` uses another clip's alpha or luma (a text matte, a wipe);
+  - an `adjust` layer with a mask grades only part of the frame;
+  - a `comp` overlay nests a whole timeline, such as a lower third used in many places.
+- **Keyframed camera.** `cam.keys` moves, zooms and rolls a shot through eased keyframes in shot seconds. Add
+  `cover: true` so the move never shows the plate's edges.
+- **Following a subject.** `track_object` tracks a box through a clip, and `cam.follow` keeps the tracked subject
+  framed. Name the track in the clip's `tracks` to pin a label (text `anchor: "track"`) or stickers to the object
+  ([TIMELINE](TIMELINE.md#track-anchors)). `auto_reframe` proposes a timeline at another size (for example 9:16 from
+  16:9) that keeps faces and tracked subjects whole ([EDITOR_TOOLS](EDITOR_TOOLS.md)).
+- **Sound that drives the picture.** Any keyframable effect value can follow the mix or a band of it (bass, mids,
+  highs), so a glow or shake pumps with the kick ([EXPANSION](EXPANSION.md#effects-that-follow-the-sound)).
+- **Dialogue edits.** `transcript_edit` cuts a talking-head recording by its transcript: delete or reorder words, and
+  drop fillers and long pauses ([EDITOR_TOOLS](EDITOR_TOOLS.md#editing-dialogue-by-its-transcript)).
 - **The core eight effects.** Choose from this palette; an edit need not use all eight:
   1. **Turbulence and displacement.** The imperfections of the original use them to bend
      objects and effects (section 21).
@@ -76,6 +92,10 @@ OpenKatana works like a layer-based compositor. Edits in this style are built fr
   8. **Flicker**, of lights, effects or anything else (section 9).
 
 ### 4. Also pay attention to
+
+**The render's QA report.** Every receipt lists flash risks (whole frame, local regions and saturated red), low-contrast
+or overlapping text, text over faces, A/V sync and clipping ([RENDERING](RENDERING.md#render-qa)). Fix a flash warning
+before delivery unless the brief accepts the risk and says so; the rest are advice to check against the frames.
 
 **Story and order**
 - Know what each scene says before cutting it.
@@ -395,6 +415,21 @@ OpenKatana works like a layer-based compositor. Edits in this style are built fr
   | Gym | 21 | 27 | 0.67 |
 
 - **OpenKatana:** the studio `grade` and `duotone`, `vignette`, and the presets.
+- **OpenKatana Colour pack:** `local_lift_gamma_gain`, `local_curves` and `local_lut` go in a shot's `fx` (or `post`
+  for the whole edit). They grade before letterbox bars, so bars stay black. Every one takes `mix` (`intensity` for
+  the LUT), keyframable, to ease a grade in.
+  - Warm the mids and cool the shadows: `{"local_lift_gamma_gain": {"lift": [0, 0, .04], "gamma": [1.08, 1, .95]}}`.
+  - Crush the blacks and soften the highlights (an S-curve): `{"local_curves": {"master": [[0, .02], [.25, .18], [.75, .85], [1, .96]]}}`.
+  - A show LUT on every shot: `{"post": {"local_lut": {"lut": "luts/show.cube", "intensity": .8}}}`. The LUT works
+    on the display picture, so pick one made for Rec.709, not a log-to-Rec.709 conversion LUT.
+  - Check the result with `video_scopes` (waveform, vectorscope, RGB parade, histogram) on the render or a still.
+  - To make one shot sit with another, `match_color` proposes both grades from frames of each shot
+    ([EDITOR_TOOLS](EDITOR_TOOLS.md#matching-one-shots-colour-to-another)). Paste either one into the shot's `fx`,
+    then adjust by eye.
+- **Shader plugins:** when no built-in effect or transition does what the brief needs, a project can carry its own GLSL
+  shader with declared parameters. Use it as `local_shader` in `fx`, `post` or a layer, or as a `shader` transition.
+  Its parameters are checked against the plugin's manifest and take keyframes like any other effect. Preview it with
+  `preview_effect` before putting it in the timeline. docs/SHADERS.md covers the format.
 - For a mood over the whole edit (or a section), add an adjustment layer: a timeline
   overlay of `type` `adjust` with a look, mixed back at `amt`. Keep `amt` partial
   (around 0.5) so no shot is pushed hard. `compare_reference` `look: true` gives the

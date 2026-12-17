@@ -25,7 +25,10 @@ TOOLS += ('create_animation_kit','build_display_atlas','synthesize_score','assem
 TOOLS += ('create_webgl_kit','assemble_render_clips')
 TOOLS += ('shot_sheet','eye_sheet')
 TOOLS += ('preview_effect',)
+TOOLS += ('frame_comments','video_scopes','check_template','render_batch','track_object','auto_reframe','transcript_edit')
+TOOLS += ('match_color',)
 MEDIA={'.png','.jpg','.jpeg','.webp','.mp4','.mov','.mkv','.webm','.avi','.mxf','.wav','.mp3','.m4a','.flac','.ogg','.aac','.ttf','.otf','.ttc','.woff','.woff2'}
+BATCH_WAIT=1800   # seconds a repeated import_media_batch request waits while the first one is still importing
 
 class AgentAPI:
     def __init__(self,workspace):self.workspace=Path(workspace).resolve()
@@ -235,15 +238,196 @@ class AgentAPI:
             result['warnings'].append({'code':'flat_frame','frame':flat['frame'],'message':f"frame {flat['frame']} rendered as one flat colour rgb{tuple(flat['rgb'])} with no flat special scheduled; check the effect values that reach it"})
         record_preview(root,data['revision'],frames);return result
 
-    def start_render(self,project_id:str,request_id:str) -> dict:
-        """Render a saved timeline asynchronously. Reuse request_id after uncertain results to avoid duplicate jobs."""
-        from .jobs import start
-        from .gates import require
-        root=self._project(project_id);require(root,projects.state(root))
-        if (root/'reference-plan.json').exists():
-            audit=self.audit_reference_plan(project_id)
-            if not audit['matches_plan']:raise ContractError('Reference plan mismatch; call audit_reference_plan and resolve issues before rendering: '+json.dumps(audit['issues']))
-        return start(root,request_id)
+    def start_render(self,project_id:str,request_id:str,workers:int|Literal['auto']|None=None,stream:bool|None=None,
+                     gpu:bool|None=None,encoder:Literal['libx264','auto','h264_nvenc','hevc_nvenc','av1_nvenc','h264_qsv','hevc_qsv','av1_qsv','h264_amf','hevc_amf','h264_videotoolbox','hevc_videotoolbox','libsvtav1']|None=None,
+                     priority:int|None=None,max_parallel:int|None=None,
+                     master:Literal['prores_hq','prores_422','dnxhr_hq','dnxhr_hqx']|None=None,
+                     max_memory_gb:float|None=None) -> dict:
+        """Render a saved timeline asynchronously. Reuse request_id (with the same options) after uncertain results to avoid duplicate jobs.
+        Speed options (omitted: the OPENKATANA_RENDER_* / OPENKATANA_ENCODER environment, else 1 worker, PNG frames, CPU, libx264):
+        workers renders frames in parallel browsers (1..32 or 'auto'; identical frames for any count; each worker is
+        one more browser's memory); stream pipes frames into FFmpeg instead of writing PNG files (no frames/ folder); gpu lets the browser
+        use the graphics card (frames may differ slightly between machines); encoder picks libx264, a hardware encoder
+        (NVENC, Quick Sync, AMF, VideoToolbox), SVT-AV1 or 'auto' (the first H.264 hardware encoder that works), falling back to libx264 when unavailable. The receipt's render_settings records what was used.
+        Delivery: master also writes master.mov beside video.mp4 from the same frames: ProRes 422 HQ or 422, or DNxHR HQ
+        (8-bit) or HQX (10-bit), BT.709 with 24-bit PCM sound; refused if this FFmpeg lacks the encoder. Browsers cannot
+        play it, so video.mp4 stays the review copy.
+        Queue (omitted: OPENKATANA_MAX_RENDERS, else none): max_parallel (1..32) makes the job wait until fewer than that
+        many queued renders run, state 'queued' with queue_position meanwhile; priority (-100..100, default 0) goes first.
+        max_memory_gb (omitted: OPENKATANA_RENDER_MEMORY_GB, else none) also holds the job while the queued renders'
+        memory estimates plus its own would exceed it (queue_reason 'memory'); a job alone always starts."""
+        from .jobs import submit_render   # strict review gates and the reference plan are checked on the snapshot it renders
+        return submit_render(self._project(project_id),request_id,{'workers':workers,'stream':stream,'gpu':gpu,'encoder':encoder,
+                                                                   'master':master,'priority':priority,'max_parallel':max_parallel,
+                                                                   'max_memory_gb':max_memory_gb})
+
+    def video_scopes(self,project_id:str,source:str,times:list[float]|None=None,
+                     scopes:list[Literal['waveform','parade','vectorscope','histogram']]|None=None) -> dict:
+        """Read a still or video frames (1..6 times, default [0]) on scopes: luma waveform, RGB parade, vectorscope with
+        75% bar targets and the skin-tone line, and histogram, as one picture per time, plus the numbers: luma levels,
+        crushed and clipped percentages, per-channel clipping, the share outside broadcast 16..235, saturation and the
+        colour cast. Use it to match shots and check a grade, LUT or render; it measures, it does not judge the look."""
+        from .scopes import video_scopes
+        root=self._project(project_id);projects.state(root)
+        return video_scopes(self._source(source),[0] if times is None else times,self._output(root,'scopes'),scopes)
+
+    def match_color(self,project_id:str,source:str,reference:str,source_times:list[float]|None=None,
+                    reference_times:list[float]|None=None) -> dict:
+        """Propose a grade that brings one shot (source: a video or still) to another's levels and colour balance
+        (reference), read from frames at the given times (1..6 each, default [0]). Returns local_lift_gamma_gain and
+        local_curves parameters to put in the source shot's fx as they are, fit (mean difference of matched
+        percentiles per channel in 8-bit levels, before and with each grade, and mean chroma), and a side-by-side
+        preview_image computed with the engine's own formulas. Whole-frame statistics, not objects: check with
+        video_scopes and by eye."""
+        from .color_match import match_color
+        root=self._project(project_id);projects.state(root)
+        return match_color(self._source(source),self._source(reference),[0] if source_times is None else source_times,
+                           [0] if reference_times is None else reference_times,self._output(root,'color-match'))
+
+    def check_template(self,template:str,rows:list[dict]|None=None,rows_file:str|None=None,pack_to:str|None=None) -> dict:
+        """Check a template (a folder with template.json and files/, or a .oktemplate file): its params, slots and files,
+        and with rows (or a .csv/.json rows_file) each row's values and media. pack_to writes the folder as a
+        .oktemplate file. Templates are described in docs/TEMPLATES.md."""
+        from .oktemplate import check,pack
+        report=check(template,rows,rows_file)
+        if pack_to:report['packed']=pack(template,pack_to)
+        return report
+
+    def render_batch(self,template:str,project_prefix:str,request_id:str,rows:list[dict]|None=None,rows_file:str|None=None,
+                     max_parallel:int=1,priority:int=0,workers:int|Literal['auto']|None=None,
+                     encoder:Literal['libx264','auto','h264_nvenc','hevc_nvenc','av1_nvenc','h264_qsv','hevc_qsv','av1_qsv','h264_amf','hevc_amf','h264_videotoolbox','hevc_videotoolbox','libsvtav1']|None=None,
+                     master:Literal['prores_hq','prores_422','dnxhr_hq','dnxhr_hqx']|None=None,
+                     max_memory_gb:float|None=None) -> dict:
+        """Make one project per row from a template (project_prefix-<row id or number>), fill and save its timeline, and
+        queue its render: max_parallel renders of the batch run at once (one shared queue), by priority. Rerunning with
+        the same request_id and rows returns the same projects and jobs; a project made from other values is refused.
+        Each result names its project and job for get_render. Media is imported as review_pending."""
+        from .jobs import submit_render
+        from .oktemplate import _key,instantiate,load,rows_from
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,39}',project_prefix):raise ContractError('project_prefix: letters, digits, hyphens or underscores')
+        template_obj=load(template);table,base=rows_from(rows,rows_file)
+        keys=[_key(r,i) for i,r in enumerate(table)]
+        if len(set(keys))!=len(keys):raise ContractError('rows: each row needs its own id')
+        queue=str((self.workspace/'.openkatana-queue'/re.sub(r'[^A-Za-z0-9_-]','_',request_id)[:80]).resolve())
+        results=[]
+        for i,(row,key) in enumerate(zip(table,keys)):
+            root=self._project(f'{project_prefix}-{key}')
+            _state,reused=instantiate(template_obj,row,i,root,base)
+            job=submit_render(root,f'{request_id}-{key}',{'workers':workers,'encoder':encoder,'master':master,'priority':priority,
+                                                          'max_memory_gb':max_memory_gb,
+                                                          'max_parallel':max_parallel,'queue_dir':queue})
+            results.append({'row':i,'id':key,'project_id':root.name,'job_id':job['id'],'state':job['state'],'reused':reused})
+        return {'template':template_obj.manifest['name'],'jobs':results,'max_parallel':max_parallel}
+
+    def track_object(self,project_id:str,clip:str,start:int,box:list[float],name:str='object',min_score:float=.5,
+                     fill_gap:int=6) -> dict:
+        """Track a box ([x, y, w, h] in source pixels, drawn on source frame `start`) through a clip of the saved timeline
+        (or an imported image/video asset id) and write tracks/<name>.json in the face-track format. List it in the clip's
+        `tracks` ({name: path}) to pin text (anchor "track") and stickers to the object, or set it as the clip's `faces`
+        for face-anchored decor and the `follow` camera. Template matching, no
+        learned model: lost frames are left empty (short gaps up to fill_gap frames interpolated) and listed in lost_spans."""
+        from .tracking import track_clip
+        root=self._project(project_id);data=projects.state(root)
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',name):raise ContractError('name: letters, digits, hyphens or underscores')
+        clips=(data.get('timeline') or {}).get('clips',{})
+        assets={a['id']:a for a in data['assets'] if 'clip' in a}
+        if clip in clips:spec=clips[clip]
+        elif clip in assets:spec=assets[clip]['clip']
+        else:raise ContractError('clip: a clip of the saved timeline or an imported image/video asset id')
+        target=root/'tracks'/f'{name}.json'
+        if target.exists():raise ContractError(f'tracks/{name}.json exists; choose another name')
+        return track_clip(root,spec,start,box,target,min_score,fill_gap)
+
+    def auto_reframe(self,project_id:str,width:int,height:int,smooth:float=.5,deadband:float=.02,ly:float=.45) -> dict:
+        """Propose the saved timeline at another size (e.g. 1080x1920 from 16:9): shots whose clip has a track (clip
+        `faces`, from track_object or a face track) get a `follow` camera that pans to keep the subject in the picture,
+        smoothed over `smooth` seconds and still within `deadband`; face-locked shots keep their lock; others are centred.
+        Reports how much of the subject box stays inside per shot. Returned validated, not saved."""
+        from .tracking import reframe
+        root=self._project(project_id);edit=projects.state(root)['timeline']
+        if edit is None:raise ContractError('Save a timeline first')
+        proposal,report=reframe(validate(json.loads(json.dumps(edit)),root),root,width,height,smooth,deadband,ly)
+        validate(json.loads(json.dumps(proposal)),root)
+        return {'timeline':proposal,'shots':report}
+
+    def transcript_edit(self,project_id:str,words:str,asset:str,text:str|None=None,ranges:list[list[int]]|None=None,
+                        remove_fillers:bool=False,fillers:list[str]|None=None,max_gap:float|None=None,pad:float=.08,
+                        offset:float=0,fps:float|None=None,width:int|None=None,height:int|None=None,audio:str|None=None) -> dict:
+        """Cut a talking-head recording (an imported video asset) by editing its transcript (a words file from
+        transcribe_audio, project path or absolute). Without text or ranges, lists the transcript in numbered lines.
+        With `text` (the transcript as it should be heard: words deleted, passages moved) or `ranges` ([[first, last]]
+        word numbers in play order), returns a timeline proposal: one shot per piece with the matching audio, cut on
+        frame boundaries. remove_fillers drops um/uh/... (or your `fillers`), max_gap shortens longer pauses, pad keeps
+        that much of the silence round each piece. `offset` subtracts seconds from the word times (an excerpt imported
+        from `start`); `audio` takes the sound from another asset with the same time 0 (an excerpt import keeps only
+        the picture, so import its audio_only too). Words not in the recording are refused. Also writes the edit's words, re-timed, for make_captions.
+        Not saved: review it, then save_timeline."""
+        from .captions import read_words
+        from . import transcript_edit as te
+        root=self._project(project_id);data=projects.state(root)
+        assets={a['id']:a for a in data['assets']}
+        if asset not in assets or assets[asset].get('kind')!='video':raise ContractError('asset: an imported video asset id (with its sound)')
+        a=assets[asset];total=a['clip']['n']/a['clip']['fps']
+        if audio is not None and (audio not in assets or assets[audio].get('kind') not in ('audio','video')):
+            raise ContractError('audio: an imported audio or video asset id')
+        src=Path(words).expanduser()
+        src=src.resolve() if src.is_absolute() else local_path(root,words)
+        if src.suffix.lower() not in ('.json','.srt','.vtt') or not src.is_file():raise ContractError('words: an existing .json, .srt or .vtt file')
+        number(offset,'offset',-36000,36000)
+        shifted=[(t0-offset,t1-offset,w) for t0,t1,w in read_words(src)[0]]
+        found=[w for w in shifted if w[0]>=0 and w[1]<=total+.05]
+        if not found:raise ContractError('words: no words fall inside the recording (check offset)')
+        outside=len(shifted)-len(found)
+        if not isinstance(remove_fillers,bool):raise ContractError('remove_fillers: true or false')
+        if fillers is not None:
+            if not isinstance(fillers,list) or len(fillers)>100 or not all(isinstance(f,str) and te.norm(f) and ' ' not in f.strip() for f in fillers):
+                raise ContractError('fillers: up to 100 single words')
+            remove_fillers=True
+        drop=tuple(te.norm(f) for f in fillers) if fillers is not None else te.FILLERS if remove_fillers else ()
+        if max_gap is not None:number(max_gap,'max_gap',.05,30)
+        number(pad,'pad',0,1)
+        if fps is not None:number(fps,'fps',1,120)
+        for k,v in (('width',width),('height',height)):
+            if v is not None:number(v,k,16,8192,integer=True)
+        if text is None and ranges is None:
+            return {'lines':te.listing(found),'words':len(found),'outside_recording':outside,
+                    'next':'transcript_edit again with text (the lines you want, in order) or ranges [[first, last], ...]'}
+        if text is not None and ranges is not None:raise ContractError('Give text or ranges, not both')
+        if text is not None:
+            if not isinstance(text,str) or len(text)>200000:raise ContractError('text: the edited transcript (up to 200000 characters)')
+            runs=te.match(found,text)
+        else:
+            if not isinstance(ranges,list) or not 1<=len(ranges)<=5000:raise ContractError('ranges: 1..5000 [first, last] pairs')
+            runs=[]
+            for i,r in enumerate(ranges):
+                if not isinstance(r,list) or len(r)!=2:raise ContractError(f'ranges[{i}]: [first, last]')
+                for v in r:number(v,f'ranges[{i}]',0,len(found)-1,integer=True)
+                if r[1]<r[0]:raise ContractError(f'ranges[{i}]: last before first')
+                runs.append((r[0],r[1]))
+        timeline,retimed,report=te.build(root,a,found,runs,drop,max_gap,pad,fps,width,height,assets.get(audio))
+        validate(json.loads(json.dumps(timeline)),root)
+        out=self._output(root,'transcripts');out.mkdir(parents=True)
+        write_json(out/'words.json',{'words':retimed,'timing_basis':'seconds of the edited timeline','source_words':str(src)})
+        return {'timeline':timeline,**report,'words_file':str(out/'words.json'),'outside_recording':outside,
+                'next':'Watch it (preview_timeline), then save_timeline; make_captions(words=words_file) captions the cut'}
+
+    def frame_comments(self,project_id:str,action:Literal['list','add','resolve'],frame:int|None=None,text:str|None=None,
+                       x:float|None=None,y:float|None=None,comment_id:str|None=None,note:str|None=None,
+                       include_resolved:bool=False) -> dict:
+        """Review comments pinned to a frame of the saved edit, optionally at a point (x, y in 0..1): the person adds
+        them in Studio's preview, the agent reads and answers them here. list: open comments in frame order (all with
+        include_resolved; one frame's with frame). add: frame and text, marked as the agent's. resolve: comment_id and an
+        optional note on what changed. Comments are never deleted."""
+        from . import comments
+        root=self._project(project_id);projects.state(root)
+        if action=='add':
+            if frame is None or text is None:raise ContractError('add needs frame and text')
+            return {'comment':comments.add(root,frame,text,x,y,author='agent')}
+        if action=='resolve':
+            if not comment_id:raise ContractError('resolve needs comment_id')
+            return {'comment':comments.resolve(root,comment_id,note or '',author='agent')}
+        if action!='list':raise ContractError('action: list, add or resolve')
+        return {'comments':comments.listing(root,include_resolved,frame)}
 
     def source_contact_sheet(self,project_id:str,source:str,start:float=0,end:float|None=None,step:float=.5,columns:int=4) -> dict:
         """Inspect up to 96 timestamped source frames as contact sheets. Use smaller intervals around cut candidates; for a
@@ -393,16 +577,19 @@ class AgentAPI:
             for item in fills:fields(item,'slot asset_id srcf','storyboard fill')
             changes=storyboard.fill(root,board,timeline,{a['id']:a for a in data['assets']},fills,timeline['canvas']['fps'])
             validate(timeline,root)
-            saved=projects.save(root,timeline,data['revision']);write_json(path,board)
+            saved=projects.save(root,timeline,data['revision'],also=[(path,board)])   # board and timeline under one lock
         return {'changes':changes,'saved':saved,**storyboard.verdict(board,timeline)}
 
     def make_captions(self,project_id:str,words:str,family:str,fps:float=30,style:str='clean',size:int|None=None,height:int=1080,
                       offset:float=0,highlight:str='#ffd200',karaoke_mode:str='word',max_chars:int=32,max_words:int=7,max_gap:float=.6,
-                      max_duration:float=3) -> dict:
+                      max_duration:float=3,lyrics:str|None=None) -> dict:
         """Turn supplied word timings (words JSON or SRT/VTT; no transcription) into caption text events for the timeline,
         grouped for reading (max_chars/max_words/max_gap/max_duration, sentence ends), in a style (clean, bold_pop,
         karaoke with per-word highlight, lower_third, title_card), plus SRT and WebVTT files. `offset` subtracts seconds
-        (e.g. the audio start used in the timeline). Insert the events into the timeline's `text` yourself."""
+        (e.g. the audio start used in the timeline). Insert the events into the timeline's `text` yourself.
+        lyrics: the song's lyric text (one caption per line; bracketed lines such as [Chorus] are skipped). The lyrics
+        are aligned to the words file's timings, so misheard words are shown as written; the result reports each
+        line's matched share and writes the aligned words (lyrics-words.json, usable as a words file again)."""
         from .captions import make,srt,vtt
         from .contracts import color
         number(fps,'fps',1,240);number(height,'height',16,7680,integer=True);number(offset,'offset',-36000,36000)
@@ -413,13 +600,24 @@ class AgentAPI:
         root=self._project(project_id);projects.state(root)
         src=Path(words).expanduser().resolve()
         if src.suffix.lower() not in ('.json','.srt','.vtt') or not src.is_file():raise ContractError('words: an existing .json, .srt or .vtt file')
+        out=self._output(root,'captions');aligned=None
+        if lyrics is not None:
+            from .captions import read_words
+            from .lyrics import align
+            aligned=align(read_words(src)[0],lyrics);out.mkdir(parents=True)
+            src=out/'lyrics-words.json';write_json(src,{'words':aligned['words'],'lines':aligned['lines']})
         events,cues=make(src,fps,family,style,size,height,offset,highlight,karaoke_mode,max_chars,max_words,max_gap,max_duration)
-        out=self._output(root,'captions');out.mkdir(parents=True)
+        out.mkdir(parents=True,exist_ok=True)
         (out/'captions.srt').write_text(srt(cues),encoding='utf-8');(out/'captions.vtt').write_text(vtt(cues),encoding='utf-8')
         write_json(out/'events.json',events)
-        return {'events':events,'count':len(events),'srt':str(out/'captions.srt'),'vtt':str(out/'captions.vtt'),
+        result={'events':events,'count':len(events),'srt':str(out/'captions.srt'),'vtt':str(out/'captions.vtt'),
                 'timing_basis':'seconds of the words file minus offset; retime after trims or speed changes',
                 'limits':'No transcription: timings come from the supplied file and must be checked against the audio.'}
+        if aligned:
+            result['lyrics']={'words_file':str(src),'matched':aligned['matched'],'lines':aligned['line_report'],
+                              'unused_heard_words':aligned['unused_heard_words'],
+                              'check':[r['line'] for r in aligned['line_report'] if r['matched']<.5]}
+        return result
 
     def build_recipe(self,project_id:str,family:str,asset_ids:list[str],music_asset_id:str|None=None,text:str|None=None,
                      font_family:str|None=None,font_file:str|None=None,seconds:float=6,width:int=1080,height:int=1920,fps:float=30) -> dict:
@@ -451,13 +649,14 @@ class AgentAPI:
         validate(edit,root)
         return {'timeline':edit,'family':recipe,**({'preset':family} if preset else {}),'notes':notes,'needs_review':True}
 
-    def render_page(self,project_id:str,page:str,frames:int|None=None,fps:float|None=None) -> dict:
+    def render_page(self,project_id:str,page:str,frames:int|None=None,fps:float|None=None,workers:int=1) -> dict:
         """Render a project HTML/CSS/SVG/Canvas page that defines window.openkatanaPage = {width, height, fps, frames, render(t, f)}
         into PNG frames (render(f/fps, f) per frame) after a forward/reverse determinism check; returns a clip to add to
-        the timeline. Same-origin only: requests outside the project server are blocked and listed."""
+        the timeline. Same-origin only: requests outside the project server are blocked and listed. workers (1..16)
+        browsers share the frames; each extra one must match a sample frame first."""
         from .page_render import render_page
         root=self._project(project_id);projects.state(root)
-        result=render_page(root,page,self._output(root,'pages'),frames,fps)
+        result=render_page(root,page,self._output(root,'pages'),frames,fps,workers=workers)
         first=root/result['clip']['frames_dir']/'00000.png';last=root/result['clip']['frames_dir']/f"{result['clip']['n']-1:05d}.png"
         return {**result,'preview_images':[str(first),str(last)]}
 
@@ -560,7 +759,8 @@ class AgentAPI:
     def set_review_policy(self,project_id:str,strict:bool,require_motion:bool|None=None) -> dict:
         """Optional strict mode: start_render then refuses until every source used by the timeline was inspected
         (preview_source / source_contact_sheet) and the current revision was previewed (preview_timeline); with
-        require_motion also until revise_motion measured the current revision against a reference."""
+        require_motion also until revise_motion measured the current revision against a reference. A person rendering
+        from Studio is not held back: that render records the checks still open."""
         from .gates import set_strict,missing
         if not isinstance(strict,bool):raise ContractError('strict must be true or false')
         if require_motion is not None and not isinstance(require_motion,bool):raise ContractError('require_motion must be true or false')
@@ -576,7 +776,8 @@ class AgentAPI:
         is kept. Clips, shot spans, sources, transitions, flashes, text, looks, post and audio never change; cut/flash
         shortfalls are listed for the editor. ceiling (e.g. 2) also fails camera movement / motion energy above
         ceiling x the reference and scales camera moves down (0.5x minimum per step). apply=true saves the best
-        attempt only if it scores better. Records the
+        attempt only if it scores better. Render QA is a critic: an attempt that adds a flash warning attempt 0 did not
+        have is never kept, and flash or text warnings are listed for the editor. Records the
         assessment for the strict review gate. Slow: one full render per attempt."""
         from .motion_loop import run
         from .gates import record_motion
@@ -694,9 +895,11 @@ class AgentAPI:
         from .editor_tools import validate_plan
         root=self._project(project_id);projects.state(root);validate_plan(plan)
         source=self._source(plan['source']);plan={**plan,'source':str(source)}
-        path=root/'reference-plan.json'
-        if path.exists():write_json(root/'history'/('reference-plan-'+uuid.uuid4().hex+'.json'),json.loads(path.read_text(encoding='utf-8')))
-        write_json(path,{'plan':plan,'source_sha256':digest(source),'recorded_at':projects.stamp()})
+        path=root/'reference-plan.json';sha=digest(source)
+        from .locks import exclusive,lock_file
+        with exclusive(lock_file(root,'reference-plan.json'),'Another program is saving the reference plan; retry in a moment'):
+            if path.exists():write_json(root/'history'/('reference-plan-'+uuid.uuid4().hex+'.json'),json.loads(path.read_text(encoding='utf-8')))
+            write_json(path,{'plan':plan,'source_sha256':sha,'recorded_at':projects.stamp()})
         return {'saved':str(path),'note':'This records an agent/user-verified specification, not automatic reference recognition.'}
 
     def audit_reference_plan(self,project_id:str) -> dict:
@@ -707,7 +910,7 @@ class AgentAPI:
         return audit_plan(root,edit)
 
     def import_media_batch(self,project_id:str,source:str,excerpts:list[dict],request_id:str,rights:str='review_pending') -> dict:
-        """Import 1..32 excerpts, hashing a large source once. Each excerpt has start/duration and optional max_width/audio_only. Repeated request IDs return recorded partial/completed results without duplicating imports."""
+        """Import 1..32 excerpts, hashing a large source once. Each excerpt has start/duration and optional max_width/audio_only. Repeated request IDs return recorded partial/completed results without duplicating imports; a repeat made while the batch is still importing waits for it."""
         from .contracts import fields
         root=self._project(project_id);projects.state(root);source=self._source(source)
         if not isinstance(excerpts,list) or not 1<=len(excerpts)<=32:raise ContractError('Supply 1..32 excerpts')
@@ -718,24 +921,34 @@ class AgentAPI:
             if 'audio_only' in e and not isinstance(e['audio_only'],bool):raise ContractError('audio_only must be boolean')
         signature={'source':str(source),'excerpts':excerpts,'rights':rights};key=uuid.uuid5(uuid.NAMESPACE_URL,str(root)+'/batch/'+request_id).hex
         path=root/'.openkatana/import-batches'/key/'receipt.json'
-        if path.exists():
-            previous=json.loads(path.read_text(encoding='utf-8'))
-            if previous['request']!=signature:raise ContractError('Request ID already used with different import arguments')
-            return previous
-        stat=source.stat();fingerprint=(stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
-        sha=digest(source);result={'request':signature,'source_sha256':sha,'state':'running','assets':[]}
-        write_json(path,result)
-        try:
-            for e in excerpts:
+        from .locks import exclusive,lock_file
+        # The whole batch holds its request's lock: two callers never both import, and a repeat made while it runs waits
+        # for the finished receipt instead of reading one that is still empty.
+        with exclusive(lock_file(root,'batch-'+key),'Another program is still importing this request; ask again when it '
+                       'finishes',wait=BATCH_WAIT):
+            if path.exists():
+                previous=json.loads(path.read_text(encoding='utf-8'))
+                if previous['request']!=signature:raise ContractError('Request ID already used with different import arguments')
+                if previous['state']=='running':   # the lock is free, so the program importing it stopped part-way
+                    previous.update(state='interrupted',note='The import stopped before it finished; inspect recorded assets. '
+                                    'This request is not automatically restarted.')
+                    write_json(path,previous)
+                return previous
+            stat=source.stat();fingerprint=(stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+            result={'request':signature,'source_sha256':None,'state':'running','assets':[]}
+            write_json(path,result)
+            try:
+                sha=digest(source);result['source_sha256']=sha;write_json(path,result)
+                for e in excerpts:
+                    stat=source.stat()
+                    if (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)!=fingerprint:raise ContractError('Source changed during batch import')
+                    asset=self._import_media(project_id,str(source),rights=rights,source_sha256=sha,**e)
+                    result['assets'].append(asset);write_json(path,result)
                 stat=source.stat()
                 if (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)!=fingerprint:raise ContractError('Source changed during batch import')
-                asset=self._import_media(project_id,str(source),rights=rights,source_sha256=sha,**e)
-                result['assets'].append(asset);write_json(path,result)
-            stat=source.stat()
-            if (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)!=fingerprint:raise ContractError('Source changed during batch import')
-            result['state']='succeeded'
-        except Exception as e:result.update(state='failed',error=str(e),note='Inspect recorded assets; this request is not automatically restarted.')
-        write_json(path,result);return result
+                result['state']='succeeded'
+            except Exception as e:result.update(state='failed',error=str(e),note='Inspect recorded assets; this request is not automatically restarted.')
+            write_json(path,result);return result
 
     def get_render(self,project_id:str,job_id:str) -> dict:
         """Read a recorded render status and output path, also after MCP reconnects. Never resubmits."""
@@ -903,11 +1116,12 @@ class AgentAPI:
         root=self._project(project_id);projects.state(root);doc=json.loads(local_path(root,path).read_text(encoding='utf-8'))
         return composition.inspect_composition(root,doc,frame,width,height,self._output(root,'composition-previews')/'preview.png')
 
-    def render_composition(self,project_id:str,path:str,width:int|None=None,height:int|None=None,video:bool=True) -> dict:
-        """Render a responsive composition offline with deterministic seeking checks. Returns a normal timeline clip."""
+    def render_composition(self,project_id:str,path:str,width:int|None=None,height:int|None=None,video:bool=True,workers:int=1) -> dict:
+        """Render a responsive composition offline with deterministic seeking checks. Returns a normal timeline clip.
+        workers (1..16) browsers share the frames; each extra one must expand identically and match a sample frame."""
         from . import composition
         root=self._project(project_id);projects.state(root);doc=json.loads(local_path(root,path).read_text(encoding='utf-8'))
-        return composition.render_composition(root,doc,self._output(root,'compositions'),width,height,video)
+        return composition.render_composition(root,doc,self._output(root,'compositions'),width,height,video,workers=workers)
 
     def list_plugins(self,project_id:str,manifests:list[str]|None=None) -> dict:
         """Load trusted project plugin manifests; list actual components, effects, operators and parameter contracts."""

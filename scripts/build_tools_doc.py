@@ -16,12 +16,15 @@ GROUPS = [
      ['inspect_media', 'preview_source', 'source_contact_sheet', 'view_image', 'preview_segment',
       'import_media', 'import_media_batch', 'set_review_policy']),
     ('Author the timeline', [('Timeline', 'TIMELINE.md'), ('Release tools', 'RELEASE-TOOLS.md')],
-     ['plan_edit', 'build_recipe', 'validate_timeline', 'save_timeline', 'edit_timeline', 'preview_timeline']),
+     ['plan_edit', 'build_recipe', 'validate_timeline', 'save_timeline', 'edit_timeline', 'preview_timeline', 'auto_reframe',
+      'transcript_edit']),
+    ('Templates and batches', [('Templates', 'TEMPLATES.md')],
+     ['check_template', 'render_batch']),
     ('Music, sound and captions', [('Editor tools', 'EDITOR_TOOLS.md')],
      ['analyze_audio', 'plan_music_edit', 'plan_storyboard', 'fill_storyboard', 'list_sfx',
       'transcribe_audio', 'make_captions']),
     ('Analysis and effects', [('Effects', 'EXPANSION.md')],
-     ['analyze_clip', 'analyze_energy', 'review_mask', 'morph_images', 'render_page', 'preview_effect']),
+     ['analyze_clip', 'analyze_energy', 'review_mask', 'morph_images', 'render_page', 'preview_effect', 'video_scopes', 'match_color', 'track_object']),
     ('Match a reference', [('Editor tools', 'EDITOR_TOOLS.md')],
      ['analyze_reference', 'compare_reference', 'shot_sheet', 'eye_sheet', 'save_reference_plan', 'audit_reference_plan',
       'bind_reference', 'inspect_identity']),
@@ -37,7 +40,7 @@ GROUPS = [
      ['render_blender', 'create_animation_kit', 'build_display_atlas', 'synthesize_score',
       'assemble_blender_clips', 'analyze_camera_motion']),
     ('Render and review', [('Editor tools', 'EDITOR_TOOLS.md'), ('Validation', 'VALIDATION.md')],
-     ['start_render', 'get_render', 'review_render', 'revise_motion', 'analyze_render_motion']),
+     ['start_render', 'get_render', 'review_render', 'frame_comments', 'revise_motion', 'analyze_render_motion']),
     ('ComfyUI models', [('Models', 'COMFY_MODELS.md')],
      ['build_workflow', 'check_workflow', 'submit_workflow', 'collect_workflow',
       'import_workflow_output', 'process_clip', 'run_model_workflow']),
@@ -46,28 +49,25 @@ GROUPS = [
 ]
 
 # What the current release added, listed under the introduction. Update it with each release.
-NEW_IN = '0.1.3'
-NEW_TOOLS = ['preview_effect']
+NEW_IN = '0.2.0'
+NEW_TOOLS = ['frame_comments', 'video_scopes', 'check_template', 'render_batch', 'track_object', 'auto_reframe',
+             'transcript_edit', 'match_color']
 NEW_NOTES = [
-    'Distort pack, set in the timeline ([Timeline](TIMELINE.md)): `local_wave_warp`, `local_ripple`, `local_shockwave`, '
-    '`local_twirl`, `local_bulge`, `local_polar`, `local_kaleidoscope` and `local_mirror`, with the standard parameter '
-    'names, eased keyframes, edges and high quality.',
-    'Light pack: `local_deep_glow`, `local_lens_flare`, `local_light_rays` and `local_light_sweep`.',
-    'Time pack: `local_echo`, `local_time_displacement`, `local_posterize_time` and `local_frame_blend`; each reads other '
-    'frames of its own shot.',
-    'Blur & Sharpen pack: `local_gaussian_blur`, `local_directional_blur`, `local_radial_blur`, `local_camera_lens_blur`, `local_unsharp_mask`, `local_channel_blur`, `local_tilt_shift`.',
-    'Stylize pack: `local_rgb_split`, `local_motion_tile`, `local_find_edges`, `local_emboss`, `local_mosaic`, `local_scatter`.',
-    'Generate pack: `local_fractal_noise`, `local_cell_pattern`, `local_gradient_ramp`, `local_four_color_gradient`, `local_grid`, `local_radio_waves`, `local_lightning`.',
-    'ComfyUI: a seventh saved App, **06 Preview an effect**; `examples/effects_reel.py` reproduces the README reel.',
-    'Recipes for every effect are in the [effects playbook](EFFECTS-PLAYBOOK.md); `preview_effect` shows any of them in '
-    'ComfyUI or to an agent.',
+    'Render options for `start_render`: `workers`, `stream`, `encoder` and `gpu`, a queue with priorities and a memory '
+    'budget, and ProRes and DNxHR masters ([Rendering](RENDERING.md)).',
+    'Timeline ([Timeline](TIMELINE.md)): overlay transforms, feathered masks, track mattes, masked adjustment layers, '
+    'nested timelines and camera keys; LUTs and curves; per-track audio processing, stems and audio-reactive values; '
+    'text and stickers pinned to tracked objects.',
+    'Templates and batches ([Templates](TEMPLATES.md)) and GLSL shader plugins ([Shader plugins](SHADERS.md)).',
+    'Studio ([Studio](STUDIO.md)): live updates, undo and redo, timeline lanes, an effect inspector with a curve editor, '
+    'frame comments, transcript editing and a Review checks panel.',
 ]
 
 
 def summary(description):
-    """First sentence of a tool description, as one line."""
+    """First sentence of a tool description, as one line ("e.g." and "i.e." do not end it)."""
     text = ' '.join(description.split())
-    match = re.search(r'^(.+?[.!?])(?:\s|$)', text)
+    match = re.search(r'^(.+?(?<!e\.g)(?<!i\.e)[.!?])(?:\s|$)', text)
     return (match.group(1) if match else text).replace('|', '\\|')
 
 

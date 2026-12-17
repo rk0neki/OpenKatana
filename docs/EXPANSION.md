@@ -90,6 +90,89 @@ duration D at speed s, the source must provide D * s seconds of audio.
 ]}
 ```
 
+Each track can also be shaped. The processing runs in this order: trim and speed, high-pass, low-pass, denoise, EQ,
+de-esser, compressor, volume, pan, fades, then sends to effect buses.
+
+- `volume` (0..16) and `pan` (-1 left .. 1 right) take a number or keyframes `[[seconds from the track's at, value], ...]`,
+  linear between keys and held outside them.
+  - Pan lowers the far side and never boosts the near one.
+  - A mono recording reaches both sides at -3 dB, as FFmpeg upmixes it.
+- `highpass` and `lowpass` take Hz (20..20000). Each is a 2-pole filter, 12 dB per octave.
+- `eq` is 1..8 bands `{type: peak | low_shelf | high_shelf, freq, gain_db (-24..24), q (.1..20, default 1)}`.
+- `compressor` is `{threshold_db (-18), ratio (3, 1..20), attack (.01 s), release (.25 s), makeup_db (0), knee_db (2.8)}`.
+  It uses FFmpeg acompressor.
+- `deess` is `{freq (5500 Hz, 2000..12000), threshold_db (-30), ratio (6, 1..20), attack (.001 s), release (.06 s)}`.
+  - A split-band de-esser: a Linkwitz-Riley crossover at `freq` splits the track, and only the band above is
+    compressed.
+  - While it is not reducing, the bands sum back to the same level at every frequency. The crossover shifts phase,
+    so the waveform is not sample-identical.
+- `denoise` (1..40 dB of reduction) uses FFmpeg's FFT denoiser.
+  - Its noise floor is measured from the track: the quietest tenth of its 50 ms windows.
+  - The receipt records the floor as `noise_floor_db`.
+  - It suits steady hiss and hum, not changing noise.
+- `role` is one of `dialogue`, `music`, `effects`, `ambience` or `other`; cues count as effects.
+- `"stems": true` on the mix writes `stems/<role>.wav` next to the mix, one file per role used.
+  - Each stem has every per-track process, ducking and `gain` applied, but not the limiter or loudness normalisation.
+  - The stems therefore sum to the mix before mastering.
+  - The receipt lists each stem's tracks and SHA-256.
+
+```json
+{"mode":"mix","stems":true,"tracks":[
+  {"src":"media/voice.wav","role":"dialogue","highpass":80,"denoise":12,"compressor":{"threshold_db":-24,"ratio":3},
+   "eq":[{"type":"peak","freq":3000,"gain_db":2}]},
+  {"src":"media/music.wav","role":"music","volume":[[0,0.8],[4,0.8],[5,0.3]],"pan":-0.2}
+],"duck":[{"track":1,"under":0,"db":-8}]}
+```
+
+### Echo and reverb sends
+
+`audio.buses` names up to eight effect buses. A track's `sends` gives a level (0..1) for each bus it feeds. A send
+takes the track after its volume, pan, fades and ducking (post-fader). The bus returns only the effect (100% wet) at
+`return_db` (default -6, -60..12), added to the mix before `gain`, the limiter and loudness normalisation.
+
+| Bus `type` | Fields (defaults) | What it does |
+| --- | --- | --- |
+| `reverb` | `decay` (1.5 s, .1..10), `predelay` (.02 s, 0..0.25), `damping` (.5) | Convolution with a decaying noise response, one per side, that falls 60 dB in `decay` seconds after `predelay`. |
+| `echo` | `delay` (.25 s, .02..2), `feedback` (.35, 0..0.9), `damping` (.3) | Repeats every `delay`, each `feedback` times the last, until 60 dB down (64 repeats at most). |
+
+- **Damping.** `damping` (0..1) darkens the reverb tail, or each echo repeat in turn. At 0 there is no filter; above 0
+  a low-pass corner moves from 12 kHz down to 1.5 kHz at 1.
+- **Repeatable.** The reverb's noise comes from a fixed seed, so a mix sounds the same on every machine. Its response
+  has unit energy, so a send's level is its wet level. It adds nothing when no track sends to it.
+- **Stems.** A return joins the stem of the bus's `role`, or else the one role its senders share, or else `other`. The
+  stems still sum to the mix. The receipt's `buses` entry lists each bus as rendered and the tracks that send to it.
+- **Speed.** Sends put the mix on the sample path, like ducking and keyframed volume: each track is rendered
+  separately and summed in NumPy.
+
+```json
+{"mode":"mix","buses":{"room":{"type":"reverb","decay":1.2,"predelay":0.03,"return_db":-8},
+                      "slap":{"type":"echo","delay":0.12,"feedback":0.2,"role":"effects"}},
+ "tracks":[{"src":"media/voice.wav","role":"dialogue","deess":{"freq":6000},"sends":{"room":0.3}},
+           {"src":"media/snare.wav","role":"effects","sends":{"slap":0.5,"room":0.1}}]}
+```
+
+### Effects that follow the sound
+
+Any effect parameter that takes keyframes can follow the audio instead:
+
+```json
+{"audio": "mix", "band": "bass", "min": 0, "max": 1, "attack": 0.01, "release": 0.15, "threshold": 0}
+```
+
+- `audio` is `"mix"` (the mix before limiter and loudness, or a copied soundtrack) or a track index.
+- `band` is `full`, `bass` (20-250 Hz), `mid` (250-4000 Hz) or `treble` (4000-20000 Hz).
+- `min` and `max` are the values at silence and at full level. Both must be values the parameter accepts.
+- How the level is measured:
+  - At each frame: the band's RMS over a Hann window two frames long.
+  - As a fraction of the band's 99.5th-percentile level over the whole edit.
+  - A band that never rises above -50 dBFS is measured against -50 dBFS, so near-silence stays low.
+  - The result is raised from `threshold` and smoothed with `attack` and `release` (seconds).
+- The levels are computed once per binding and cached in `.openkatana/cache/envelopes`.
+  - Renders and `preview_timeline` draw them.
+  - Studio's preview draws them once the draft validates; until then the parameter holds `min`.
+- Example, a glow that pumps with the kick: `{"local_deep_glow": {"exposure": {"audio": "mix", "band": "bass", "min": 0.5, "max": 3}}}`.
+- A hard onset in any sound (a click) has energy in every band, so a bass binding can blip on a sharp treble hit.
+
 The mix is finite 48 kHz stereo PCM, then AAC in the export. Peak checks reject
 clipping unless levels are reduced or the limiter is explicitly enabled. Receipts
 record placement, duration and peak. Source-copy and mixing are separate modes;

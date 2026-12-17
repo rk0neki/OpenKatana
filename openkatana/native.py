@@ -427,8 +427,9 @@ class Normalizer:
         where = f'audio_tracks[{i}]'
         if not isinstance(t, dict):
             raise ContractError(f'{where}: expected an object')
-        fields(t, 'asset_id src start duration at speed gain_db fade_in fade_out', where)
-        out = {k: t[k] for k in ('start', 'duration', 'at', 'speed', 'fade_in', 'fade_out') if k in t}
+        fields(t, 'asset_id src start duration at speed gain_db fade_in fade_out pan role eq highpass lowpass compressor denoise deess', where)
+        out = {k: t[k] for k in ('start', 'duration', 'at', 'speed', 'fade_in', 'fade_out', 'pan', 'role', 'eq', 'highpass',
+                                 'lowpass', 'compressor', 'denoise', 'deess') if k in t}
         if ('asset_id' in t) == ('src' in t):
             raise ContractError(f'{where}: give asset_id (an imported asset with sound) or src (a project path)')
         if 'src' in t:

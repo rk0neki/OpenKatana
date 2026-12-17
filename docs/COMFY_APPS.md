@@ -1,8 +1,8 @@
 # OpenKatana in ComfyUI Apps
 
 Run OpenKatana locally from ComfyUI's Apps panel. The integration offers every
-shared AgentAPI tool (currently 75), plus the existing three tensor utilities and
-ten convenience/media nodes (88 nodes total). Studio, CLI and MCP continue to use the same project
+shared AgentAPI tool (currently 83), plus the existing three tensor utilities and
+ten convenience/media nodes (96 nodes total). Studio, CLI and MCP continue to use the same project
 files and revision checks. ComfyUI Apps is an additional entry point.
 
 No hosted server, account, cloud credits or model download is needed for editing
@@ -131,7 +131,7 @@ to see or rewire the whole workflow. The six single-purpose Apps:
    The App runs the `preview_effect` tool on its own node,
    **OpenKatana · Preview effect**; its `arguments` JSON takes the other fields
    (`seconds`, `fps`, `at`, `max_width`). Nothing is added to the project timeline.
-   In Full workflow, the **Any of the 75 tools** node in the *Every tool* group
+   In Full workflow, the **Any of the 83 tools** node in the *Every tool* group
    runs `preview_effect` with the same
    JSON arguments.
 

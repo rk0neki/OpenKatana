@@ -92,7 +92,7 @@ def process(timeline,clip_id,out,kind,endpoint,native_endpoint,model=None,positi
             for index in range((len(files)-1)*2,len(files)*2):
                 name=f'{index:05d}.png';im.convert('RGB').save(out/name);state['frame_hashes'][name]=digest(out/name)
         update={**clip,'frames_dir':out.relative_to(root).as_posix(),'n':len(files)*2,'fps':clip['fps']*2,'pattern':'%05d.png'}
-        for k in ('mask_dir','faces','faces_size'):update.pop(k,None)
+        for k in ('mask_dir','faces','faces_size','tracks'):update.pop(k,None)
     else:update={'mask_dir':out.relative_to(root).as_posix()}
     state.update(state='complete',clip_update=update);state.pop('waiting_job',None);write_json(out/'sequence.json',state)
     return {'state':'complete','clip_update':update,'frames':len(state['frame_hashes']),'review':'pending'}

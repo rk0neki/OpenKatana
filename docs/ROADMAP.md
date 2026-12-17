@@ -1,8 +1,26 @@
 # Development plan
 
-Version 0.1.3 includes 75 shared MCP/CLI operations, local
+Version 0.2.0 has 83 shared MCP/CLI operations, local
 Studio, timeline editing, audio, responsive compositions/plugins, advanced text,
 WebGL and optional Blender authoring, HDR finishing and Comfy model workflows.
+
+Added in 0.2.0 (each with tests and docs):
+
+- Rendering: parallel workers (also for page renders and compositions), streamed encoding, hardware encoders, ProRes
+  and DNxHR delivery masters, a render queue with a memory budget, and batches ([RENDERING](RENDERING.md)).
+- Studio: live updates, history with undo and redo, an effect inspector with a keyframe curve editor, timeline lanes
+  (roll, trim, razor, snapping), safe zones, title drag, sticker handles, track and matte overlays, frame comments,
+  scopes, transcript editing and preview proxies ([STUDIO](STUDIO.md)).
+- Color and audio: LUTs, curves and scopes; per-track processing with a de-esser, echo and reverb sends, stems and
+  audio-reactive values.
+- Templates: `.oktemplate` packages filled from rows ([TEMPLATES](TEMPLATES.md)).
+- Tracking: object tracks, a follow camera, automatic reframing, and text and stickers pinned to tracked objects.
+- Captions: lyrics aligned to transcribed word timings ([EDITOR_TOOLS](EDITOR_TOOLS.md)).
+- Shader plugins: GLSL effects and transitions ([SHADERS](SHADERS.md)).
+- Compositing: overlay transforms, feathered Bezier masks, track mattes, masked adjustment layers, nested timelines
+  and keyframed cameras ([TIMELINE](TIMELINE.md)).
+- Render QA: localised and red flashes, text contrast and overlap, A/V sync and clipping
+  ([RENDERING](RENDERING.md#render-qa)).
 
 Current release priorities:
 

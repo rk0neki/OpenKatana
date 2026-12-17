@@ -1,6 +1,6 @@
 # Editor tools and reference matching
 
-OpenKatana has 75 shared MCP/CLI operations; [TOOLS.md](TOOLS.md) lists all of
+OpenKatana has 83 shared MCP/CLI operations; [TOOLS.md](TOOLS.md) lists all of
 them by area. Use the CLI catalog for exact signatures and check runtime
 readiness before invoking optional workflows.
 
@@ -12,10 +12,13 @@ readiness before invoking optional workflows.
 | Measure reference energy | analyze_energy | Cuts, white/black flashes, shake bursts, pans, motion hits with ready timeline entries, per-second rates, 0.5 s curve, chart; `reference` adds a per-second check of a render; fast camera moves can still read as cuts, inspect frames |
 | Plan cuts to music | plan_music_edit | Beat-aligned cut list (tempo-aware pace per level section, half-beat burst after a drop), suggested specials/punch/shake, optional draft timeline from imported clips; a starting point, nothing saved |
 | Cut to music | analyze_audio | BPM + octave candidates, constant beat grid fitted to onsets, downbeats, onsets, level sections, silence, EBU R128 loudness, timeline image; estimates (constant tempo assumed), confirm by listening |
-| Custom motion graphics | render_page | A project HTML/CSS/SVG/Canvas page with `window.openkatanaPage = {width, height, fps, frames, render(t, f)}` rendered to a PNG clip after a forward/reverse determinism check; same-origin sandbox, blocked requests listed |
+| Custom motion graphics | render_page | `workers` (1-16) browsers share the frames; each extra one must first match a sample frame, which catches pages that depend on load time. A project HTML/CSS/SVG/Canvas page with `window.openkatanaPage = {width, height, fps, frames, render(t, f)}` rendered to a PNG clip after a forward/reverse determinism check; same-origin sandbox, blocked requests listed |
 | Sound effects | list_sfx + timeline `audio.cues` | OpenKatana's own synthesised hits, impacts, whooshes, risers, clicks, slaps, pops, glitches, dings, shutters (4 variants each) at category levels; not recordings |
 | Transcribe speech | transcribe_audio | Word timings from faster-whisper (optional extra) with a Whisper model already in the local cache (never downloaded); CPU fallback when the CUDA runtime is missing; machine output, check words, names and timings |
-| Captions from word timings | make_captions | Groups a words JSON (e.g. from transcribe_audio) or SRT/VTT into caption events (clean, bold_pop, karaoke, lower_third, title_card) + SRT/VTT; timings must be checked against the audio |
+| Captions from word timings | make_captions | With `lyrics`, aligns the song's lyric lines to the heard words (one caption per line). Groups a words JSON (e.g. from transcribe_audio) or SRT/VTT into caption events (clean, bold_pop, karaoke, lower_third, title_card) + SRT/VTT; timings must be checked against the audio |
+| Cut dialogue by editing the transcript | transcript_edit (Studio: Edit by transcript) | Matches edited text (deletions, moved passages) or word ranges to a video's words file; cuts fillers and long pauses; returns an unsaved timeline with one shot per piece and the sound cut on the same frames (one WAV, 5 ms fades), plus re-timed words for make_captions. Only recorded words; timings are the transcript's, so check cuts by ear |
+| Follow a subject / reframe | track_object, `cam.follow`, auto_reframe | Template-matching tracker (no learned model) writes a track in the face-track format; lost spans are listed, never invented. auto_reframe proposes the timeline at another size with a follow camera on tracked shots, unsaved |
+| A look no effect offers | shader plugins (`local_shader`, `shader` transition) | The project's own GLSL with declared params, drawn in WebGL2 (docs/SHADERS.md); one pass, no time limit of its own |
 | Choose the actual font | list_fonts, preview_fonts, import_media | 26 bundled SIL OFL fonts (listed first, licence and copyright; import copies the licence into the project) plus metadata/specimens of local font files; no automatic font identification, licensing clearance for other fonts, or downloads |
 | Match typography | Supplied fonts, weight/style, size, placement, parts, tracking, scale_x/y, hollow fill, glow, typewriter, flicker | Original graffiti shapes deliberately differ; font choice still requires visual verification |
 | Match cuts and retiming | Timeline f0/f1 or t0/t1, src/srcf, speed and ramps, stutter, two-shot transitions; analyze_clip interpolate builds a higher-fps clip; analyze_clip retime builds an exact-frame slow-motion plate | Full supported fields are in TIMELINE.md; no arbitrary unsupported field is accepted. For slow motion prefer retime (one new picture per output frame, used at speed 1): an interpolated clip re-sampled at speed < 1 is blended again and stutters on baked repeats |
@@ -39,6 +42,56 @@ readiness before invoking optional workflows.
 
 Advanced scene and composition routes are documented below and in their
 dedicated guides. Model-dependent workflows require installed dependencies.
+
+## Editing dialogue by its transcript
+
+1. `transcribe_audio` on the recording writes a words file. Read it, and correct the words against the audio.
+2. Call `transcript_edit` with only `words` and `asset` (a video imported whole, so it keeps its sound). It returns the
+   transcript as numbered lines.
+3. Call it again with `text`, the lines as they should be heard. Delete words, drop lines or move them. A repeated
+   phrase is matched to its nearest occurrence after the previous match. `ranges` (`[[first, last], ...]` word
+   numbers) does the same by number.
+4. Add `remove_fillers` to drop um/uh/erm/hmm (or give your own single-word `fillers`), and `max_gap` to cut pauses
+   longer than that many seconds.
+
+Each piece keeps up to `pad` (0.08 s) of the silence on either side, at most half of the pause, so neighbouring words
+are never clipped. The pieces become shots on the video's clip, cut on frame boundaries. One WAV in `media/` holds the
+same sound slices, with a 5 ms fade at each cut, so picture and sound stay together however the pieces move.
+
+The result is not saved. Preview it, then `save_timeline`. `words_file` holds the kept words re-timed to the cut, for
+`make_captions`.
+
+For an excerpt (imported with `start`/`duration`, which keeps only the picture), also import the excerpt `audio_only`
+with the same `start` and pass it as `audio`, and pass `offset` = that `start`, since word times count from the
+original file.
+
+In Studio, **Edit by transcript** (below the shot strip) does the same. Pick the video and a transcript from
+`transcribe_audio`, load it, edit the lines, and build the cut. It arrives as an unsaved edit that Undo reverts.
+
+The tool cuts where the transcript's word times say. Whisper's times can be off by a few hundredths of a second, so
+listen to each cut, and widen `pad` if word edges sound clipped.
+
+## Captions that follow sung lyrics
+
+Speech recognition mishears singing. Give `make_captions` the song's `lyrics` (the text, one caption per line) along
+with the words file from `transcribe_audio`. The lyrics are then aligned to the heard words, and each line becomes one
+caption shown as written.
+
+- **How words are matched.** The two word sequences are aligned the way a spelling diff aligns them:
+  - A lyric word matches a heard word that is equal or close in spelling (difflib ratio of at least .7), so "rain"
+    takes the timing of a misheard "train".
+  - One lyric word may also take two heard words that spell it together ("to night").
+  - Ad libs and misrecognised extras are skipped.
+- **Unheard words.** A lyric word that was not heard shares the time between its matched neighbours by length. If
+  there is no gap, it borrows half of each neighbour.
+- **Section labels.** Blank lines and lines wholly in brackets (`[Chorus]`, `(x2)`) are skipped.
+- **What the result reports.** `lyrics` gives the share of words matched, each line's times and matched share,
+  `check` (lines under half matched), and the count of heard words left unused. It writes `lyrics-words.json`: a words
+  file with a `lines` list, which `make_captions` reads again with the same lines.
+
+The timings are those of the recognition. When a line is flagged, or the recogniser heard little of a passage, check
+it against the audio. Very long songs (more than 4 million lyric-word × heard-word pairs) are refused; align them a
+section at a time.
 
 ## Exact text controls
 
@@ -108,6 +161,31 @@ Measured on a 60-fps, 37.6 s music-video reference whose 39 cuts and two exposur
 (the one these tools were developed on): all 39 cuts found with no false cuts, one dip found two frames late and one reported as a cut;
 cadence 23.98 (gaps 2 and 3); the transition read 0.93 scale and 0.05 of the height high at the cut, a 0.037-height
 defocus clearing by frame 9 and 1.9x brightness easing to rest by frame 28, matching the hand measurement.
+
+## Matching one shot's colour to another
+
+`match_color` proposes a grade that brings a source shot to a reference shot's levels and colour balance. Give it a
+video or still for each, and up to six frame times each (default the first frame). It reads every channel at fixed
+percentiles and fits two grades:
+
+- `local_lift_gamma_gain`: lift, gamma and gain per channel, then a saturation that matches the mean chroma. It is
+  fitted against the reference with that saturation undone, for four rounds, because saturation mixes the channels.
+- `local_curves`: per-channel curves through the matched 0.5th..99.5th percentiles. They are closer, but flat
+  outside the measured range.
+
+`fit` gives, for the picture before and with each grade, the mean difference of the matched percentiles per channel
+(8-bit levels) and the mean chroma next to the reference's. `preview_image` shows source, both grades and reference
+side by side.
+
+- **What the preview draws.** The fit and the preview use a Python copy of the Colour pack's formulas, rounded the
+  same way. The tests render both grades in the engine and compare them with the copy: at most one level apart, on
+  under 1% of pixels.
+- **What it matches.** It matches whole-frame statistics, not objects. Two shots with different content (a red wall
+  in one, sky in the other) end up with the same distribution, which may not be the look wanted, so check skin and key
+  objects with `video_scopes`.
+- **Tested accuracy.** On a test picture graded with a known lift/gamma/gain and 0.8 saturation, the proposal brought
+  the error from 31, 11 and 3 levels to at most 2 (lift/gamma/gain) and under 1 (curves). Matching a picture to
+  itself returns the identity grade.
 
 ## Previewing one effect
 

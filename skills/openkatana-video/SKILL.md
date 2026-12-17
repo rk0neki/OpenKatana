@@ -23,10 +23,16 @@ Before planning an edit, learn everything you can use:
   colour invert, textures, grain and grading, flicker, text and interface
   scenes, with how a real launch film used each one.
 - The `timeline`, `composition`, `scene3d`, `webgl` and `animation` guides give
-  the exact fields.
+  the exact fields. Overlays are compositing layers (transforms, feathered masks,
+  track mattes, nested timelines), and `cam.keys` animates a camera move.
+- `track_object` and `cam.follow` keep a subject framed, clip `tracks` pin text
+  (`anchor: "track"`) and stickers to an object, and `auto_reframe` proposes another aspect ratio. `transcript_edit` cuts dialogue by its transcript.
+- Each render receipt's `qa` reports flash risks, text contrast and overlap, A/V
+  sync and clipping. Read it, then check the frames it points to.
 
-Shot effects include six packs with standard compositing parameter names:
-Distort, Light, Time, Blur & Sharpen, Stylize and Generate (36 effects). The playbook has a recipe for each. To check a look before committing it
+Shot effects include seven packs with standard compositing parameter names:
+Distort, Light, Time, Blur & Sharpen, Stylize, Generate and Colour (39 effects, the Colour pack with
+`.cube` LUTs and curves), and a project can add its own GLSL shader plugins. The playbook has a recipe for each. To check a look before committing it
 to the timeline, call `preview_effect` with the effect name and its params: it
 renders a short video and a contact sheet of that one effect on a moving test
 card or a project picture, and leaves the timeline untouched. Use it when it
@@ -69,6 +75,15 @@ Connect only one image/video source; optional AUDIO supplies the soundtrack.
 The VIDEO output contains the complete render; IMAGE is a sampled preview batch.
 The fifth saved App and `examples/comfy/` show these connections. LTX's example
 needs separately installed weights; a schema pass is not an inference test.
+
+For long or high-resolution renders, pass `workers="auto"` (or a count) and
+`stream=true` to `start_render`: frames render in parallel browsers and go
+straight into FFmpeg, with the same frames and video as the default render and
+no PNG files on disk. Keep `stream` off when you need the rendered frames.
+`encoder="auto"` uses the first hardware H.264 encoder that works (NVIDIA, Intel,
+AMD, Apple), else libx264; name an encoder such as `libsvtav1` (AV1) only when
+the brief asks for that codec. `gpu` is opt-in because it changes pixels
+slightly. See `docs/RENDERING.md`.
 
 Discover the installed capabilities with `openkatana tools` / `get_capabilities`.
 Read `read_guide(topic="agent")` and the relevant guide before forming arguments.

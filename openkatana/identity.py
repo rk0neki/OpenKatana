@@ -6,6 +6,7 @@ mode a timeline that uses generated material (clips imported from a Comfy job, m
 until that material was accepted against every bound identity reference."""
 import hashlib
 import json
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,7 +14,8 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .contracts import ContractError, local_path, number
-from .render import digest, write_json
+from .locks import exclusive, lock_file
+from .render import digest, read_json, write_json
 
 ROLES = ('identity', 'style', 'product', 'location')
 
@@ -24,11 +26,20 @@ def _path(root):
 
 def load(root):
     p = _path(root)
-    return json.loads(p.read_text(encoding='utf-8')) if p.is_file() else {'references': {}, 'reviews': {}}
+    return read_json(p) if p.is_file() else {'references': {}, 'reviews': {}}
 
 
 def _save(root, data):
     _path(root).parent.mkdir(parents=True, exist_ok=True); write_json(_path(root), data)
+
+
+@contextmanager
+def _changing(root):
+    """Read-modify-write references.json under a cross-process lock."""
+    with exclusive(lock_file(root, 'references.json'), 'Another program is updating the identity references; retry in a moment'):
+        data = load(root)
+        yield data
+        _save(root, data)
 
 
 def asset_frame(root, asset, f=0):
@@ -62,7 +73,8 @@ def bind(root, name, assets, role='identity', subject_type='person', description
     record = {'name': name, 'role': role, 'subject_type': subject_type, 'description': description, 'assets': entries,
               'digest': hashlib.sha256(json.dumps([name, role, entries], sort_keys=True).encode()).hexdigest(),
               'at': datetime.now(timezone.utc).isoformat()}
-    data = load(root); data['references'][name] = record; _save(root, data)
+    with _changing(root) as data:
+        data['references'][name] = record
     return record
 
 
@@ -112,10 +124,9 @@ def inspect(root, asset, refs, frames, out):
 
 
 def record_review(root, key, refs, accepted, note=''):
-    data = load(root)
-    for ref in refs:
-        data['reviews'][f'{key}:{ref["digest"]}'] = {'reference': ref['name'], 'accepted': bool(accepted), 'note': note, 'at': datetime.now(timezone.utc).isoformat()}
-    _save(root, data)
+    with _changing(root) as data:
+        for ref in refs:
+            data['reviews'][f'{key}:{ref["digest"]}'] = {'reference': ref['name'], 'accepted': bool(accepted), 'note': note, 'at': datetime.now(timezone.utc).isoformat()}
 
 
 def missing(root, state):

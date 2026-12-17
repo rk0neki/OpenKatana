@@ -38,6 +38,13 @@ operator or component-parameter change; the prior plate remains an immutable
 render, rather than a hidden live dependency. Odd output dimensions need PNG-only
 mode (`--no-video` / `video=false`); H.264 output requires even dimensions.
 
+`workers` (1 to 16, default 1; `--workers` on the command line) shares the frames between browsers: frame f goes to
+browser f mod workers. The first browser runs the seeking and remount checks. Each extra browser then loads the
+plugins and expands and mounts the document itself. Its expansion must match the first browser's, and so must one
+sample frame, or the render is refused. The frames are byte for byte those of one browser (tested at 3 workers on the
+starter composition). A plugin that keeps state outside the document can still differ on frames no browser compared.
+The receipt records `workers` when there is more than one.
+
 ## Document contract
 
 Unknown and inapplicable fields fail. The top level accepts only `schema` (1),

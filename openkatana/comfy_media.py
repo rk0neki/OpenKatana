@@ -87,7 +87,7 @@ def render_video(workspace, project_id):
     state = api.get_project(project_id)
     if not state['timeline']:
         raise ContractError('Save a timeline first, or connect Make edit to this node')
-    job = api.start_render(project_id, 'comfy-graph-' + state['revision'])
+    job = api.start_render(project_id, 'comfy-graph-' + state['revision'], stream=False)   # the frames are returned below
     deadline = time.monotonic() + 3500
     while job['state'] == 'running' and time.monotonic() < deadline:
         time.sleep(.2)
@@ -97,6 +97,8 @@ def render_video(workspace, project_id):
     # Keep the actual output lazy as VIDEO; IMAGE is a bounded preview batch.
     root = api._project(project_id)
     folder = local_path(root, job['video']).parent / 'frames'
+    if not folder.is_dir():
+        raise ContractError('This render kept no PNG frames (it was streamed to FFmpeg); render with stream off')
     return {**job, 'frames_directory': str(folder), 'fps': state['timeline']['canvas']['fps']}
 
 

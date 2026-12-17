@@ -4,6 +4,8 @@ below (numpy; no recordings, no downloads), so it carries no third-party licence
 generated file (written once under the project's .openkatana/sfx/), at its category's default level unless given.
 """
 import hashlib
+import os
+import threading
 import wave
 from pathlib import Path
 
@@ -128,12 +130,25 @@ def path_for(root, name, variant):
 
 
 def ensure(root, name, variant=1):
+    """The cached WAV of a sound effect, generated on first use. It is written to a temporary file of its own and then
+    renamed, so a reader never sees a half-written file, also while another process or thread generates the same one
+    (the content is identical). A finished file is never replaced: on Windows, replacing a file that another thread is
+    opening makes that open fail."""
     p = path_for(root, name, variant)
     if not p.is_file():
         x = generate(name, variant); p.parent.mkdir(parents=True, exist_ok=True)
-        with wave.open(str(p), 'wb') as f:
-            f.setparams((2, 2, SR, 0, 'NONE', 'not compressed'))
-            f.writeframes((np.repeat(x[:, None], 2, axis=1) * 32767).astype('<i2').tobytes())
+        temp = p.with_name(f'{p.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+        try:
+            with wave.open(str(temp), 'wb') as f:
+                f.setparams((2, 2, SR, 0, 'NONE', 'not compressed'))
+                f.writeframes((np.repeat(x[:, None], 2, axis=1) * 32767).astype('<i2').tobytes())
+            try:
+                os.rename(temp, p)   # Windows refuses to rename onto an existing file; POSIX replaces it atomically
+            except (FileExistsError, PermissionError):   # another writer finished first; its copy is the same file
+                if not p.is_file():
+                    raise
+        finally:
+            temp.unlink(missing_ok=True)
     return p
 
 
@@ -151,7 +166,15 @@ def validate_cue(cue, where):
     number(cue.get('level_db', LIBRARY[cue['sfx']][2]), where + '.level_db', -60, 6)
 
 
-def cue_track(cue, root):
-    """The mix track for a cue (relative path inside the project)."""
-    p = ensure(root, cue['sfx'], cue.get('variant', 1))
-    return {'src': p.relative_to(Path(root)).as_posix(), 'at': cue['at'], 'volume': round(10 ** (cue.get('level_db', LIBRARY[cue['sfx']][2]) / 20), 6)}
+def cue_track(cue, root, scratch=None):
+    """The mix track for a cue (relative path inside the project). With `scratch` (a folder outside the project), a cue
+    whose WAV is not cached yet is generated there instead and the track carries that file as `_path`, so checking a
+    timeline writes nothing to the project; renders generate into the project's cache."""
+    name, variant = cue['sfx'], cue.get('variant', 1)
+    p = path_for(root, name, variant)
+    track = {'src': p.relative_to(Path(root)).as_posix(), 'at': cue['at'], 'volume': round(10 ** (cue.get('level_db', LIBRARY[name][2]) / 20), 6), 'role': 'effects'}
+    if scratch is None:
+        ensure(root, name, variant)
+    elif not p.is_file():
+        track['_path'] = str(ensure(scratch, name, variant))
+    return track

@@ -21,14 +21,8 @@ def import_outputs(job:Path,project:Path,kind='clip',clip_id=None,fps=30,output_
     if media:
         if kind!='clip':raise ContractError('Mask import requires image frames')
         if len(selected)!=1:raise ContractError('Choose output_file when a job returns video/audio with other outputs')
-        asset=projects.import_asset(project,job/media[0]['file'])
-        asset['provenance']=provenance
-        data=projects.state(project)
-        next(x for x in data['assets'] if x['id']==asset['id'])['provenance']=provenance
-        for k in ('timeline','revision','recipes'):data.pop(k,None)
-        write_json(project/'project.json',data)
-        if 'clip' in asset:write_json(project/asset['clip']['frames_dir']/'comfy-origin.json',provenance)
-        return asset
+        # One step: comfy-origin.json is in the plate folder before the asset is listed (strict identity review keys on it).
+        return projects.import_asset(project,job/media[0]['file'],extra={'provenance':provenance},origin=provenance)
     files=[job/x['file'] for x in selected if Path(x['file']).suffix.lower() in ('.png','.jpg','.jpeg','.webp')]
     if not files:raise ContractError('No supported collected media outputs')
     data=projects.state(project);id=uuid.uuid4().hex[:12];folder=project/('masks' if kind=='mask' else 'plates')/id
@@ -49,6 +43,5 @@ def import_outputs(job:Path,project:Path,kind='clip',clip_id=None,fps=30,output_
         clip['mask_dir']=folder.relative_to(project).as_posix();projects.save(project,data['timeline'],data['revision']);return {'mask_dir':clip['mask_dir'],'frames':len(files)}
     clip={'frames_dir':folder.relative_to(project).as_posix(),'n':len(files),'fps':fps,'w':size[0],'h':size[1],'pattern':'%05d.png'}
     asset={'id':id,'kind':'image' if len(files)==1 else 'video','name':'Comfy '+receipt['job_id'],'clip':clip,'rights':'review_pending','provenance':provenance}
-    data['assets'].append(asset)
-    for k in ('timeline','revision','recipes'):data.pop(k,None)
-    write_json(project/'project.json',data);return asset
+    with projects.update(project) as stored:stored['assets'].append(asset)
+    return asset

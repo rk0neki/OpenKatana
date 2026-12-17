@@ -29,6 +29,7 @@ def source_frames(source,out,times):
 def timeline_frames(edit,root,out,frames):
     from .render import playwright
     sync_playwright = playwright()
+    from .audio_react import attach
     edit=validate(edit,root)
     if not 1<=len(frames)<=12:raise ContractError('Request 1..12 timeline frames per preview')
     for f in frames:number(f,'frame',0,edit['canvas']['frames']-1,integer=True)
@@ -39,7 +40,8 @@ def timeline_frames(edit,root,out,frames):
             browser=pw.chromium.launch(executable_path=chrome_path(),headless=True,args=['--disable-gpu'])
             try:
                 from .render import guard_page, open_engine
-                page=browser.new_page();guard_page(page,server.server_port);open_engine(page,server.server_port);page.evaluate('(e)=>OpenKatana.boot(e)',edit)
+                from .precomp import attach as attach_comps   # nested timelines play as their rendered frames
+                page=browser.new_page();guard_page(page,server.server_port);open_engine(page,server.server_port);page.evaluate('(e)=>OpenKatana.boot(e)',attach(attach_comps(edit,root,quick=True)[0],root))
                 for f in frames:
                     result=page.evaluate('(f)=>OpenKatana.render(f)',f);path=out/f'{f:05d}.png'
                     path.write_bytes(base64.b64decode(result['png']));images.append(str(path.resolve()))

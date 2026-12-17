@@ -97,6 +97,32 @@ class MotionLoopTests(unittest.TestCase):
             gates.set_strict(root, True)                                       # require_motion stays as set
             self.assertTrue(gates.load(root)['require_motion'])
 
+    def test_render_qa_vetoes_a_revision_that_adds_a_flash_warning(self):
+        from unittest import mock
+        from openkatana import motion_loop
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); (root / 'a').mkdir()
+            from PIL import Image
+            Image.new('RGB', (32, 18)).save(root / 'a' / '00000.png')
+            timeline = {'canvas': {'w': 32, 'h': 18, 'fps': 30, 'frames': 30}, 'clips': {'a': {'frames_dir': 'a', 'n': 1, 'fps': 30, 'w': 32, 'h': 18}},
+                        'shots': [{'f0': 0, 'f1': 30, 'clip': 'a', 'speed': 0}]}
+            revised = {**timeline, 'shots': [{**timeline['shots'][0], 'cam': {'shake': {'amp': [4, 3]}}}]}
+            codes = iter([['text_contrast'], ['text_contrast', 'flash_local']])
+            def render_fn(tmp_timeline, out):
+                out.mkdir(parents=True); (out / 'video.mp4').write_bytes(b'')
+                return {'qa': {'warnings': [{'code': c} for c in next(codes)]}}
+            scores = iter([10.0, 1.0])   # the revision would score far better
+            with mock.patch.object(motion_loop, 'measure', return_value={'rates': {}}), \
+                    mock.patch.object(motion_loop, 'chart', return_value='chart.png'), \
+                    mock.patch.object(motion_loop, 'check', return_value={'pass': False, 'rows': [], 'fails': ['x']}), \
+                    mock.patch.object(motion_loop, 'score', side_effect=lambda chk: next(scores)), \
+                    mock.patch.object(motion_loop, 'propose', return_value=(revised, ['shake'], [])):
+                result = motion_loop.run(root, timeline, root / 'ref.mp4', root / 'out', max_revisions=1, render_fn=render_fn)
+        self.assertEqual([a['qa_warnings'] for a in result['attempts']], [['text_contrast'], ['flash_local', 'text_contrast']])
+        self.assertIn('flash_local', result['attempts'][1]['rejected'])
+        self.assertEqual(result['best_attempt'], 0); self.assertEqual(result['timeline'], timeline)
+        self.assertTrue(any(i.startswith('render QA: text_contrast') for i in result['editor_items']), result['editor_items'])
+
 
 if __name__ == '__main__':
     unittest.main()

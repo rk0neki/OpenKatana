@@ -136,6 +136,24 @@ def _declared_fonts(root):
         return []
 
 
+def _project_files(root, out, effect, value):
+    """Copy the project files an effect reads (a LUT, a shader plugin's manifest and GLSL) into the preview folder at the
+    same paths, so the preview renders them as the project would."""
+    if not isinstance(value, dict):
+        return
+    paths = []
+    if effect == 'local_lut' and isinstance(value.get('lut'), str):
+        from .fx_color import check_lut
+        check_lut(root, value['lut'], 'params.lut'); paths.append(value['lut'])
+    if effect == 'local_shader' and isinstance(value.get('src'), str):
+        from .shaders import load
+        _m, _text, glsl = load(root, value['src'], 'params'); paths += [value['src'], glsl]
+    for rel in paths:
+        target = local_path(out, rel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(local_path(root, rel), target)
+
+
 def _font(root, out, effect, value, warnings):
     """Declare the font an effect names: the project's own declared font of that family (timeline.json) or a bundled
     OFL font. A font effect without a family gets the bundled Inter. Returns (value, fonts list for the timeline)."""
@@ -247,6 +265,7 @@ def preview_effect(root, out, effect, params, source, seconds, fps, at, max_widt
     out.mkdir(parents=True, exist_ok=False)
     try:
         value, fonts = _font(root, out, effect, value, warnings)
+        _project_files(root, out, effect, value)
         if src is None:
             clip = _card(out / 'source', _even(max_width), _even(max_width * 9 / 16), count, fps)
         elif src.suffix.lower() in STILLS:
@@ -263,7 +282,7 @@ def preview_effect(root, out, effect, params, source, seconds, fps, at, max_widt
                              'test card (omit source)'})
         edit = validate(preview_timeline(effect, value, clip, count, fps, still, fonts), out)
         write_json(out / 'timeline.json', edit)
-        receipt = render(out / 'timeline.json', out / 'render')
+        receipt = render(out / 'timeline.json', out / 'render', stream=False)   # the contact sheet reads the frames
         picks = sorted({round(i * (count - 1) / (SHEET_FRAMES - 1)) for i in range(SHEET_FRAMES)}) if count > 1 else [0]
         frames_dir = out / 'render' / 'frames'
         sheet = contact_sheet(frames_dir, picks, fps, out / 'contact-sheet.png',

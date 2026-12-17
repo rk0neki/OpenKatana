@@ -210,5 +210,25 @@ class HostedTests(unittest.TestCase):
             self.assertEqual(client.post('/mcp', json=request, headers=mh).status_code, 401)
 
 
+
+class ExecuteTests(unittest.TestCase):
+    def test_a_render_waiting_in_the_queue_is_waited_for(self):
+        """A hosted render that reports 'queued' before it starts is followed until it finishes, not failed."""
+        import os
+        from openkatana.hosted import dispatch
+        states = iter([{'state': 'queued', 'id': 'j'}, {'state': 'running', 'id': 'j'}, {'state': 'succeeded', 'id': 'j'}])
+        here = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            try:   # execute() changes into the workspace
+                with patch.object(dispatch, 'validate_call'), \
+                     patch.object(dispatch.HostedAPI, 'start_render', return_value={'state': 'queued', 'id': 'j'}), \
+                     patch.object(dispatch.HostedAPI, 'get_render', side_effect=lambda *a, **k: next(states)), \
+                     patch.object(dispatch.time, 'sleep'):
+                    out = dispatch.execute(tmp, 'start_render', {'project_id': 'p'})
+            finally:
+                os.chdir(here)
+        self.assertEqual(out['result']['state'], 'succeeded')
+
+
 if __name__ == '__main__':
     unittest.main()

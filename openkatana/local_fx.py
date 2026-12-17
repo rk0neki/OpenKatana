@@ -61,6 +61,9 @@ def _keyed(v, loc, lo, hi, point=False):
                 number(c, at, lo, hi)
         else:
             number(x, at, lo, hi)
+    if isinstance(v, dict) and 'audio' in v and not point:   # follows the sound (audio_react)
+        from .audio_react import validate_binding
+        return validate_binding(v, loc, lo, hi)
     if not (isinstance(v, list) and v and isinstance(v[0], list)):
         return value(v, loc)
     if len(v) > MAX_KEYS:
@@ -117,6 +120,9 @@ def _displacement(k, v, loc):
 
 
 def local_effect(name, p, where):
+    if name == 'local_shader':   # a shader plugin declares its own params; checked against its manifest (shaders.check)
+        from .shaders import shape
+        return shape(p, where, 'effect')
     fields(p, SPECS[name], where)
     for pack in PACKS:
         if name in pack.SPECS:
@@ -182,8 +188,9 @@ def measured(value, where):
 
 
 # Effect packs (web/fx_*.js), each validated by its own module; they may import the helpers above.
-from . import fx_blur, fx_distort, fx_generate, fx_light, fx_stylize, fx_time  # noqa: E402
-PACKS = (fx_distort, fx_light, fx_time, fx_blur, fx_stylize, fx_generate)
+from . import fx_blur, fx_color, fx_distort, fx_generate, fx_light, fx_stylize, fx_time  # noqa: E402
+PACKS = (fx_distort, fx_light, fx_time, fx_blur, fx_stylize, fx_generate, fx_color)
 for _pack in PACKS:
     SPECS.update(_pack.SPECS)
+SPECS['local_shader'] = 'src mix at'   # plus the plugin's own params (shaders.py)
 NAMES = tuple(SPECS)

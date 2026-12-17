@@ -138,7 +138,10 @@ def validate(edit: dict, root: Path | None = None) -> dict:
     for key, clip in clips.items():
         if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', key):
             raise ContractError(f'Clip id {key!r}: use 1..64 letters, digits, _ or -')
-        fields(clip, 'frames_dir n fps w h pattern cam mask_dir faces faces_size', f'clips.{key}')
+        fields(clip, 'frames_dir n fps w h pattern cam mask_dir faces faces_size tracks', f'clips.{key}')
+        if 'tracks' in clip:
+            from .faces import clip_tracks
+            clip_tracks(clip, f'clips.{key}')
         if 'faces_size' in clip:
             from .faces import coordinates
             coordinates(clip['faces_size'],2,'faces_size')
@@ -154,6 +157,9 @@ def validate(edit: dict, root: Path | None = None) -> dict:
             if 'faces' in clip:
                 from .faces import read_track
                 face_rows[key]=read_track(root,clip)
+            for path in (clip.get('tracks') or {}).values():
+                from .faces import read_track
+                read_track(root,clip,path)
             folder = local_path(root, clip.get('frames_dir'))
             for index in range(clip['n']):
                 if not (folder / (clip.get('pattern', '%05d.png') % index)).is_file():
@@ -221,6 +227,12 @@ def validate(edit: dict, root: Path | None = None) -> dict:
         if isinstance(shot_look,dict) and shot_look.get('type')=='studio' and any(f.get('type')=='contour_glow' for f in shot_look.get('fx',[])) and 'mask_dir' not in clip:
             raise ContractError(f'{where}: contour_glow needs a subject matte (clip mask_dir)')
         merged_cam={**edit.get('cam',{}),**clip.get('cam',{}),**shot.get('cam',{})}
+        if merged_cam.get('follow') not in (None,False):
+            if merged_cam.get('type')=='facelock' or merged_cam.get('lock') is True:
+                raise ContractError(f'{where}: use the follow camera or face lock, not both')
+            if not clip.get('faces'):raise ContractError(f'{where}: the follow camera needs a clip track (clip faces; track_object makes one)')
+            if root and not any(r and r.get('box') for r in face_rows[shot['clip']]):
+                raise ContractError(f'{where}: the follow camera needs a track with at least one box')
         if merged_cam.get('type')=='facelock' or merged_cam.get('lock') is True:
             if not clip.get('faces'):raise ContractError(f'{where}: face lock requires a supplied clip face track')
             if root:
@@ -236,6 +248,8 @@ def validate(edit: dict, root: Path | None = None) -> dict:
     validate_specials(edit)
     from .overlays import validate as validate_overlays
     validate_overlays(edit, clips, canvas['frames'])
+    from .precomp import check as check_comps
+    check_comps(edit, root)
     fonts = {}
     for font in edit.get('fonts', []):
         fields(font, 'family url weight style', 'font')
@@ -262,6 +276,9 @@ def validate(edit: dict, root: Path | None = None) -> dict:
             continue
         from .typography import text_item
         text_item(item,fonts,'text')
+        if item.get('anchor')=='track':
+            from .faces import pin
+            pin(item,f'text[{ti}]',{n for c in clips.values() if isinstance(c,dict) for n in (c.get('tracks') or {})})
         number(item.get('f0'), 'text.f0', 0, end - 1, integer=True)
         number(item.get('f1'), 'text.f1', item['f0'] + 1, end, integer=True)
         number(item.get('size',96), 'text.size', 1, 2000)
@@ -280,6 +297,9 @@ def validate(edit: dict, root: Path | None = None) -> dict:
         for layer in shot.get('layers',[]):
             if layer['type']=='text':
                 text_item(layer,fonts,'text layer',layer=True)
+                if layer.get('anchor')=='track':
+                    from .faces import pin
+                    pin(layer,'text layer',set((clips.get(shot.get('clip')) or {}).get('tracks') or {}))
                 number(layer.get('at',0),'text layer.at',0)
                 if 'd' in layer: number(layer['d'],'text layer.d',.001)
     for shot in shots:
@@ -292,6 +312,9 @@ def validate(edit: dict, root: Path | None = None) -> dict:
                     if v.get('family') not in fonts:raise ContractError(f'{name}: requires an explicitly supplied font')
             if name=='local_scramble_text' and isinstance(v,dict) and v.get('family') not in fonts:
                 raise ContractError('local_scramble_text: family must be a declared font')
+            if name=='local_lut' and root and isinstance(v,dict) and 'lut' in v:
+                from .fx_color import check_lut
+                check_lut(root,v['lut'],f'{name}.lut')
             if name.startswith('local_') and isinstance(v,dict) and 'clip' in v and v.get('clip') not in clips:
                 raise ContractError(f'{name}: clip {v.get("clip")!r} is not in clips')
             if name in ('word','type','tag') and isinstance(v,dict) and v.get('family') not in fonts:
@@ -300,4 +323,8 @@ def validate(edit: dict, root: Path | None = None) -> dict:
     validate_stickers(edit, root, canvas['frames'], canvas['fps'])
     from .audio import validate_audio
     validate_audio(edit.get('audio'),root,canvas['frames']/canvas['fps'])
+    from .audio_react import check
+    check(edit)
+    from .shaders import check as check_shaders
+    check_shaders(edit, root)
     return edit

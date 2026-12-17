@@ -20,14 +20,24 @@ Media + authored timeline
 ```
 
 An external agent chooses the edit. The MCP stdio server and CLI
-share `AgentAPI`, exposing the same 59 editing operations. The local Studio supplies
+share `AgentAPI`, exposing the same 83 editing operations. The local Studio supplies
 interactive preview, timeline controls and review. No language model is bundled.
 Projects store source provenance, timeline revisions, render receipts and reviews.
 Preview tools return actual rendered images, not just descriptions of the timeline.
 
+Each frame depends only on its index (a hook script may not), so a render may split its frames
+across several browsers and hand them to the encoder in order, or pipe them into
+FFmpeg without writing PNG files ([RENDERING.md](RENDERING.md)).
 Render jobs run in recorded child processes. A request ID identifies one timeline
-revision and prevents accidental duplicate submission. MCP dispatch is serialized;
-CLI and Studio are intended for one active writer per project. Clients may stop
+revision and prevents accidental duplicate submission. MCP serializes the tools that
+change state; read-only tools answer while a long tool runs. Project writes take
+cross-process operating-system locks on files under `.openkatana/locks/` (project.json,
+the timeline, compositions, review records, identity references, the reference plan,
+storyboards and each job or batch request), so Studio, the CLI and MCP can share a project.
+The system releases a lock when its process exits, so a crash leaves none behind. A timeline
+or composition save also creates the `timeline.json.lock` marker OpenKatana 0.1.3 uses, and
+waits for one that 0.1.3 holds; a marker 0.1.3 left after a crash is removed once it is a
+minute old. Clients may stop
 child processes on disconnect, so MCP users should keep the connection open until
 completion. Job lookup reports interrupted workers without automatically restarting.
 

@@ -32,10 +32,15 @@ def create_server(workspace):
     def wrap(method):
         async def invoke(**kwargs):
             logging.getLogger('openkatana.mcp').debug('Starting %s',method.__name__)
-            # The SDK client temporarily changes its endpoint environment. One
-            # dispatch lock avoids concurrent clients selecting each other's URL.
-            async with lock:
+            if method.__name__ in readers:
+                # Read-only tools never touch the SDK endpoint environment, so they answer at once instead of
+                # waiting for a long render or analysis to finish (check_workflow probes ComfyUI over plain HTTP).
                 result=await asyncio.to_thread(method,**kwargs)
+            else:
+                # The SDK client temporarily changes its endpoint environment. One
+                # dispatch lock avoids concurrent clients selecting each other's URL.
+                async with lock:
+                    result=await asyncio.to_thread(method,**kwargs)
             logging.getLogger('openkatana.mcp').debug('Completed %s',method.__name__)
             content=[TextContent(type='text',text=json.dumps(result,ensure_ascii=False))]
             for filename in result.get('preview_images',[])[:4]:
