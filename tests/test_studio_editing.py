@@ -79,12 +79,23 @@ class StudioServerTests(StudioCase):
         self.assertEqual(event(), {'project': False, 'jobs': False, 'comments': True})
 
     def test_closing_the_server_ends_an_open_event_stream(self):
-        """server_close() waits for every handler thread, so an open stream must end when the server shuts down,
-        not at its next heartbeat or after its 10 minutes."""
-        response = urllib.request.urlopen(self.address + '/api/events', timeout=10); self.addCleanup(response.close)
-        response.readline()   # the stream is open
-        started = time.monotonic(); self.server.shutdown(); self.server.server_close()
-        self.assertLess(time.monotonic() - started, 3)
+        """Handler threads are daemon threads, which server_close() does not wait for: without a stop signal an open
+        stream would keep polling the project and hold the browser's connection open for up to 10 minutes after
+        Studio stopped."""
+        from openkatana.studio import Studio
+        ended, real = threading.Event(), Studio.events
+        def events(handler):
+            try:
+                return real(handler)
+            finally:
+                ended.set()
+        with mock.patch.object(Studio, 'events', events):
+            response = urllib.request.urlopen(self.address + '/api/events', timeout=10); self.addCleanup(response.close)
+            response.readline()   # the stream is open
+            started = time.monotonic(); self.server.shutdown(); self.server.server_close()
+            self.assertTrue(ended.wait(3), 'the stream is still running after the server closed')
+            response.read()   # and the browser sees the response end
+            self.assertLess(time.monotonic() - started, 3)
 
     def test_a_save_is_not_held_up_by_a_proxy_build(self):
         """Making proxies (or rendering comps for a preview) can take minutes and saves nothing, so it runs beside

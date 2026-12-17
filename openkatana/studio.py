@@ -103,7 +103,8 @@ class Studio(Handler):
     def events(self):
         """Server-sent events: one 'change' event naming what changed (project, jobs, comments) whenever the files
         behind them change, checked every 0.4 s, and a comment line every 15 s to keep the connection open. A stream
-        ends after 10 minutes, or as soon as the server shuts down (closing it waits for every open stream); the browser's
+        ends after 10 minutes, or as soon as the server shuts down (handler threads are daemon threads that closing the
+        server does not wait for, so without that a stream would keep polling after Studio stopped); the browser's
         EventSource reconnects by itself. Reads only."""
         self.send_response(200);self.send_header('Content-Type','text/event-stream');self.send_header('Cache-Control','no-store');self.end_headers()
         last=None;beat=started=time.monotonic();stopping=getattr(self.server,'stopping',None) or threading.Event()
@@ -241,7 +242,7 @@ def _spread(duration,count=6):
     return [round((i+.5)*duration/count,3) for i in range(count)]
 
 class StudioServer(LocalHTTPServer):
-    """The loopback Studio server. Shutting it down also ends open event streams, which closing it waits for."""
+    """The loopback Studio server. Shutting it down or closing it also ends open event streams."""
     def __init__(self,address,project):
         super().__init__(address,partial(Studio,project=project))
         self.mutation_lock=threading.Lock();self.stopping=threading.Event()
